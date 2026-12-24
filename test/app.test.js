@@ -1,0 +1,90 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
+import sharp from 'sharp';
+Object.assign(process.env, { DEMO: '1', DEMO_DELAY: '0', DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'sa-')), APP_URL: 'http://localhost:3000', INVITE_CODE: 'abc' });
+const { app } = await import('../src/server.js'); const { one, all, run } = await import('../src/db.js'); const w = await import('../src/worker.js'); const { platforms } = await import('../src/platforms.js'); const core = await import('../src/core.js');
+const H = { origin: 'http://localhost:3000' };
+const client = () => { let c = ''; const f = async (url, body, extra = {}) => { const r = await app.inject({ method: body === undefined ? 'GET' : 'POST', url, headers: { ...H, cookie: c, ...extra }, ...(body === undefined ? {} : { payload: body }) }); const s = r.headers['set-cookie']; if (s) c = String(s).split(';')[0]; let d; try { d = r.json(); } catch {} return { code: r.statusCode, d, h: r.headers, text: r.body }; }; return f; };
+const idle = async s => { for (let i = 0; i < 200; i++) { const { d } = await s('/api/state'); if (!d.jobs.some(j => j.status === 'running')) return d; await new Promise(r => setTimeout(r, 20)); } throw new Error('job stuck'); };
+const jpg = await sharp({ create: { width: 900, height: 1600, channels: 3, background: '#486' } }).jpeg().toBuffer();
+const form = (fields, files) => { const b = 'xxBOUND', p = []; for (const [k, v] of Object.entries(fields)) p.push(Buffer.from(`--${b}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`)); for (const f of files) p.push(Buffer.from(`--${b}\r\nContent-Disposition: form-data; name="files"; filename="a.jpg"\r\nContent-Type: image/jpeg\r\n\r\n`), f, Buffer.from('\r\n')); p.push(Buffer.from(`--${b}--\r\n`)); return [Buffer.concat(p), { 'content-type': 'multipart/form-data; boundary=' + b }]; };
+const a = client(), b = client(); const TK = { privacy: 'PUBLIC_TO_EVERYONE', comment: true, disclose: true, organic: true };
+let st;
+
+test('注册需要邀请码，未登录看不到数据，跨站请求被拒', async () => {
+  const u = { email: 'a@x.com', password: 'password1', shop: 'A 店', market: 'US' };
+  assert.equal((await a('/api/state')).code, 401);
+  assert.match((await a('/api/signup', { ...u, invite: 'no' })).d.error, /邀请码/);
+  assert.equal((await a('/api/signup', { ...u, invite: 'abc' }, { origin: 'https://evil.com' })).code, 403);
+  assert.equal((await a('/api/signup', { ...u, invite: 'abc' })).code, 200);
+  assert.equal((await b('/api/signup', { ...u, email: 'b@x.com', shop: 'B 店', invite: 'abc' })).code, 200);
+});
+test('没接 AI 不能读商品和写内容；接入后不返回密钥', async () => {
+  assert.match((await a('/api/products', ...form({ url: '', text: '露营灯，好用' }, [jpg]))).d.error, /先接入 AI/); assert.match((await a('/api/plan', {})).d.error, /先接入 AI/); assert.equal((await a('/api/state')).d.products.length, 0);
+  assert.equal((await a('/api/ai', { provider: 'other', key: 'x' })).code, 400); assert.equal((await a('/api/ai', { provider: 'deepseek', key: 'sk-should-not-be-kept-1234' })).code, 200);
+  const r = await a('/api/state'); assert.equal(r.d.ai.name, 'DeepSeek'); assert.ok(!r.text.includes('sk-')); assert.ok(!one('SELECT key FROM ai_keys').key.includes('sk-')); assert.equal((await b('/api/state')).d.ai, null);
+});
+test('添加商品、确认卖点、写一周', async () => {
+  const r = await a('/api/products', ...form({ url: '', text: '露营灯，$24.99，最长 40 小时，防喷水' }, [jpg])); assert.equal(r.code, 200, r.text);
+  st = await idle(a); const p = st.products[0]; assert.equal(p.status, 'ready'); assert.equal(p.price, '$24.99'); assert.equal(p.media.length, 1);
+  assert.match((await a('/api/plan', {})).code + '', /200/); assert.match((await idle(a)).jobs.at(-1).error, /确认卖点/);
+  await a(`/api/products/${p.id}/confirm`, {}); await a('/api/products/' + p.id, { link: 'https://shop.example.com/lamp' });
+  await a('/api/plan', {}); st = await idle(a); assert.equal(st.posts.length, 6); assert.ok(st.posts.every(x => x.status === 'draft' && x.at > Date.now()));
+  const m = await sharp((await app.inject('/m/' + p.media[0].file)).rawPayload).metadata(); assert.ok(m.width / m.height >= 0.8 && m.height <= 1350);
+});
+test('没确认的内容绝不发布；没连账号不能确认', async () => {
+  run('UPDATE targets SET next_at=0'); await w.publishDue(); assert.equal(one('SELECT count(*) n FROM targets').n, 0);
+  assert.match((await a(`/api/posts/${st.posts[0].id}/approve`, { rev: 1, platforms: ['facebook'] })).d.error, /还没连接/);
+});
+const connect = async (c, p) => { const r = await c('/auth/' + p); return c(r.h.location); };
+test('连接三个平台，授权状态只能用一次且绑定本人', async () => {
+  const go = (await a('/auth/instagram')).h.location; assert.match((await b(go)).h.location, /fail/); assert.match((await a(go)).h.location, /fail/);
+  await connect(a, 'instagram'); await connect(a, 'tiktok'); assert.equal((await connect(a, 'facebook')).h.location, '/#pick');
+  await a('/api/pages/pg1', {}); st = (await a('/api/state')).d; assert.ok(st.platforms.every(p => p.status === 'ok'));
+  assert.ok(!one('SELECT token FROM accounts LIMIT 1').token.includes('demo'));
+});
+test('另一个店铺碰不到 A 店任何东西', async () => {
+  const p = st.products[0], x = st.posts[0];
+  for (const [u, body] of [[`/api/products/${p.id}`, { name: 'x' }], [`/api/products/${p.id}/delete`, {}], [`/api/products/${p.id}/confirm`, {}], [`/api/products/${p.id}/facts`, { zh: '测试' }], [`/api/facts/${p.facts[0].id}`, { ok: false }], [`/api/media/${p.media[0].id}/delete`, {}], ...['swap', 'reopen', 'delete'].map(k => [`/api/posts/${x.id}/${k}`, {}]), [`/api/posts/${x.id}/edit`, { instruction: '短一点' }], [`/api/posts/${x.id}/media`, { ids: [p.media[0].id] }], [`/api/posts/${x.id}/time`, { at: Date.now() + 9e6 }], [`/api/posts/${x.id}/approve`, { rev: 1, platforms: ['facebook'] }]]) assert.equal((await b(u, body)).code, 404, u);
+  const s = (await b('/api/state')).d; assert.equal(s.posts.length + s.products.length, 0);
+});
+test('TikTok 必须自己选可见范围和推广类型；旧版本不能确认', async () => {
+  const x = st.posts[0], go = (t, rev = x.rev) => a(`/api/posts/${x.id}/approve`, { rev, platforms: ['facebook', 'instagram', 'tiktok'], tiktok: t });
+  assert.match((await go({})).d.error, /谁能看到/); assert.match((await go({ privacy: 'PUBLIC_TO_EVERYONE', disclose: true })).d.error, /推广/); assert.match((await go({ privacy: 'SELF_ONLY', disclose: true, branded: true })).d.error, /仅自己/); assert.match((await go(TK, 99)).d.error, /刚刚变了/);
+  assert.equal((await go(TK)).code, 200); const t = all('SELECT * FROM targets WHERE post_id=?', x.id); assert.equal(t.length, 3);
+  assert.match(t.find(y => y.platform === 'facebook').caption, /\/r\//); assert.doesNotMatch(t.find(y => y.platform === 'tiktok').caption, /http/);
+});
+test('到点才发，每个平台只发一次', async () => {
+  const x = st.posts[0], calls = []; for (const k of Object.keys(platforms)) { const o = platforms[k].advance; platforms[k].advance = v => (v.ref.pub || calls.push(k), o(v)); }
+  await w.publishDue(); assert.equal(calls.length, 0);
+  run('UPDATE targets SET next_at=0 WHERE post_id=?', x.id); await Promise.all([w.publishDue(), w.publishDue()]); await w.publishDue(); await w.publishDue();
+  assert.deepEqual(calls.sort(), ['facebook', 'instagram', 'tiktok']); assert.ok(all('SELECT status FROM targets WHERE post_id=?', x.id).every(t => t.status === 'published'));
+  assert.match((await a(`/api/posts/${x.id}/reopen`, {})).d.error, /不能撤回/);
+});
+test('发出后没收到回应：不自动重发，交给卖家核对', async () => {
+  const x = st.posts[1]; await a(`/api/posts/${x.id}/approve`, { rev: x.rev, platforms: ['instagram'] }); run('UPDATE targets SET next_at=0 WHERE post_id=?', x.id);
+  const o = platforms.instagram.advance; let n = 0; platforms.instagram.advance = async v => { n++; v.commit(); throw Object.assign(new Error('x'), { kind: 'net' }); };
+  await w.publishDue(); await w.publishDue(); assert.equal(n, 1); let t = one('SELECT * FROM targets WHERE post_id=?', x.id); assert.equal(t.status, 'check');
+  platforms.instagram.advance = async v => { n++; throw Object.assign(new Error('x'), { kind: 'net' }); }; await a(`/api/targets/${t.id}/retry`, {}); await w.publishDue(); t = one('SELECT * FROM targets WHERE id=?', t.id); assert.equal(t.status, 'pending'); assert.ok(t.next_at > Date.now());
+  run("UPDATE targets SET status='working', committing=1 WHERE id=?", t.id); w.recover(); assert.equal(one('SELECT status FROM targets WHERE id=?', t.id).status, 'check'); platforms.instagram.advance = o;
+});
+test('改价格会把用旧价格的已确认内容退回', async () => {
+  const x = st.posts.find((p, i) => i > 1 && p.lines.some(l => l.text.includes('$24.99'))); await a(`/api/posts/${x.id}/approve`, { rev: x.rev, platforms: ['facebook'] });
+  assert.equal((await a('/api/products/' + st.products[0].id, { price: '$19.99' })).d.pulled, 1); const p = (await a('/api/state')).d.posts.find(p => p.id === x.id); assert.equal(p.status, 'draft'); assert.match(p.warn, /旧价格/);
+});
+test('密钥失效时先存着留言，恢复后再翻译', async () => {
+  run("UPDATE ai_keys SET status='bad', error='密钥无效'"); await w.pullComments(); assert.ok((await a('/api/state')).d.inbox.every(c => c.zh === null)); assert.equal((await a('/api/ai/check', {})).code, 200); assert.equal((await a('/api/state')).d.ai.status, 'ok');
+  run('UPDATE targets SET comments_at=0');
+});
+test('留言翻译、回复一次、别人不能回；点击统计去掉机器人', async () => {
+  await w.pullComments(); let c = (await a('/api/state')).d.inbox; assert.equal(c.length, 2); assert.ok(c[0].zh && c[0].replies.length === 2);
+  assert.equal((await b(`/api/inbox/${c[0].id}/reply`, { text: 'hi' })).code, 404); assert.equal((await a(`/api/inbox/${c[0].id}/reply`, { text: 'hi' })).code, 200); assert.match((await a(`/api/inbox/${c[0].id}/reply`, { text: 'hi' })).d.error, /处理过/);
+  const code = one("SELECT code FROM links WHERE source='facebook'").code; for (const ua of ['facebookexternalhit/1.1', 'Mozilla/5.0 (iPhone)']) assert.equal((await app.inject({ url: '/r/' + code, headers: { 'user-agent': ua } })).headers.location, 'https://shop.example.com/lamp');
+  await w.pullMetrics(); const r = (await a('/api/results')).d; assert.equal(r.now.clicks, 1); assert.equal(r.verdict, null);
+});
+test('删除店铺后全部数据和文件都没了', async () => {
+  const f = one('SELECT file FROM media').file; assert.match((await a('/api/delete-shop', { password: 'wrong' })).d.error, /密码/); await a('/api/delete-shop', { password: 'password1' });
+  for (const t of ['products', 'posts', 'targets', 'accounts', 'inbox', 'ai_keys', 'media', 'links', 'clicks']) assert.equal(one(`SELECT count(*) n FROM ${t}`).n, 0, t); assert.ok(!fs.existsSync(path.join(process.env.DATA_DIR, 'media', f))); assert.equal((await a('/api/state')).code, 401); assert.equal((await b('/api/state')).code, 200);
+  await app.close();
+});
