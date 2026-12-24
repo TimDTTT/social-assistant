@@ -84,7 +84,7 @@ export async function autoPlan() {
   for (const s of all("SELECT id FROM shops s WHERE seen>? AND EXISTS(SELECT 1 FROM targets WHERE shop_id=s.id AND status='published') AND NOT EXISTS(SELECT 1 FROM posts WHERE shop_id=s.id AND status='draft') AND (SELECT coalesce(max(at),0) FROM posts WHERE shop_id=s.id)<? AND NOT EXISTS(SELECT 1 FROM jobs WHERE shop_id=s.id AND kind='plan' AND created>?)", now - 14 * DAY, now + 2 * DAY, now - 12 * HOUR))
     if (aiReady(s.id) && usable(s.id).length) await startJob(s.id, 'plan', null, () => plan(s.id)).done;
 }
-const cleanup = () => { const n = Date.now(); run('DELETE FROM sessions WHERE expires<?', n); run('DELETE FROM oauth_states WHERE expires<?', n); run('DELETE FROM pending_pages WHERE expires<?', n); run('DELETE FROM jobs WHERE created<?', n - 30 * DAY); };
+const cleanup = () => { const n = Date.now(); run('DELETE FROM sessions WHERE expires<?', n); run('DELETE FROM oauth_states WHERE expires<?', n); run('DELETE FROM pending_pages WHERE expires<?', n); run('DELETE FROM google_flows WHERE expires<?', n); run('DELETE FROM jobs WHERE created<?', n - 30 * DAY); };
 
 export function startWorker() {
   recover();

@@ -30,6 +30,7 @@ const cfg = {
   company: e.COMPANY_NAME || '社媒助理',
   ai: { models: { openai: e.OPENAI_MODEL || 'gpt-6.2-sol', deepseek: e.DEEPSEEK_MODEL || 'deepseek-flash' }, daily: Number(e.AI_DAILY_LIMIT || 80) },
   graphVersion: e.GRAPH_VERSION || 'v25.0',
+  google: { id: e.GOOGLE_CLIENT_ID || '', secret: e.GOOGLE_CLIENT_SECRET || '' },
   facebook: { id: e.META_APP_ID || '', secret: e.META_APP_SECRET || '' },
   instagram: { id: e.INSTAGRAM_APP_ID || '', secret: e.INSTAGRAM_APP_SECRET || '' },
   tiktok: { id: e.TIKTOK_CLIENT_KEY || '', secret: e.TIKTOK_CLIENT_SECRET || '' },

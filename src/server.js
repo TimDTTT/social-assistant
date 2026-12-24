@@ -11,6 +11,7 @@ import cfg from './config.js';
 import { ai } from './ai.js';
 import { aiRow, dropKey, mark, openKey, publicAi, requireAi, saveKey } from './aikey.js';
 import * as core from './core.js';
+import { googleReady, googleUrl, googleUser } from './google.js';
 import { all, one, run, tx, insert } from './db.js';
 import { legal, shopPage } from './pages.js';
 import { platforms, configured, NAMES } from './platforms.js';
@@ -44,7 +45,7 @@ app.setErrorHandler((e, q, r) => {
 /* ---------- 登录与来源校验 ---------- */
 const hits = new Map(); setInterval(() => hits.clear(), 15 * MIN).unref();
 const limit = (k, n) => { const c = (hits.get(k) || 0) + 1; hits.set(k, c); if (c > n) throw new UserError('试的次数太多了，请 15 分钟后再来', 429); };
-const OPEN = new Set(['/api/boot', '/api/login', '/api/signup']);
+const OPEN = new Set(['/api/boot', '/api/login', '/api/signup', '/api/signup-google', '/api/signup-google/cancel']);
 app.decorateRequest('shop', 0); app.decorateRequest('user', null); app.decorateRequest('sid', '');
 app.addHook('preHandler', async (q, r) => {
   const p = q.url.split('?')[0]; if (!p.startsWith('/api/') && !p.startsWith('/auth/')) return;
@@ -53,21 +54,59 @@ app.addHook('preHandler', async (q, r) => {
   if (s) { q.user = s; q.shop = s.shop_id; q.sid = s.token; }
   else if (!OPEN.has(p)) { if (p.startsWith('/auth/')) return r.redirect('/'); throw new UserError('请先登录', 401); }
 });
+// 每个浏览器一个临时编号，Google 登录的来回都要对上它，别人发来的登录链接就不能用
+const GID = secure ? '__Host-g' : 'g', flow = q => q.cookies[GID] ? one('SELECT * FROM google_flows WHERE id=? AND expires>?', sha(q.cookies[GID]), Date.now()) : undefined;
+const endFlow = (q, r) => { if (q.cookies[GID]) run('DELETE FROM google_flows WHERE id=?', sha(q.cookies[GID])); r.clearCookie(GID, { path: '/', secure }); };
+function startFlow(q, r, extra) {
+  endFlow(q, r); const t = rid(32), f = { state: rid(24), nonce: rid(24), verifier: rid(48) };
+  insert('google_flows', { id: sha(t), ...f, ...extra, expires: Date.now() + 15 * MIN }); r.setCookie(GID, t, { path: '/', httpOnly: true, sameSite: 'lax', secure, maxAge: 900 }); return googleUrl(f);
+}
 const signIn = (r, userId) => { const t = rid(32); insert('sessions', { token: sha(t), user_id: userId, expires: Date.now() + 30 * DAY }); r.setCookie(SID, t, { path: '/', httpOnly: true, sameSite: 'lax', secure, maxAge: 30 * 86400 }); };
 const Email = z.string().trim().toLowerCase().email().max(200), Id = z.coerce.number().int().positive();
 const parse = (s, v) => s.parse(v ?? {});
 
-app.get('/api/boot', async q => ({ demo: cfg.demo, signedIn: !!q.user, invite: !!cfg.inviteCode }));
+app.get('/api/boot', async q => ({ demo: cfg.demo, signedIn: !!q.user, invite: !!cfg.inviteCode, google: googleReady(), googleEmail: (!q.user && flow(q)?.email) || null }));
+const ShopIn = { shop: z.string().trim().min(1).max(60), market: z.enum(Object.keys(MARKETS)), invite: z.string().max(100).default('') };
+const checkInvite = v => { if (cfg.inviteCode && sha(v.trim()) !== sha(cfg.inviteCode)) throw new UserError('邀请码不对，请向给你链接的人确认'); };
+function newUser(b, user) {
+  const now = Date.now();
+  try { return tx(() => insert('users', { shop_id: insert('shops', { name: b.shop, market: b.market, slug: rid(6), rules: JSON.stringify(['不要用夸张的词，比如“全网最好”']), created: now, seen: now }), ...user, created: now })); } catch { throw new UserError('这个邮箱已经注册过了，请直接登录'); }
+}
 app.post('/api/signup', async (q, r) => {
   limit('up' + q.ip, 10);
-  const b = parse(z.object({ email: Email, password: z.string().max(200), shop: z.string().trim().min(1).max(60), market: z.enum(Object.keys(MARKETS)), invite: z.string().max(100).default('') }), q.body);
+  const b = parse(z.object({ email: Email, password: z.string().max(200), ...ShopIn }), q.body);
   if (b.password.length < 8) throw new UserError('密码至少 8 位');
-  if (cfg.inviteCode && sha(b.invite.trim()) !== sha(cfg.inviteCode)) throw new UserError('邀请码不对，请向给你链接的人确认');
+  checkInvite(b.invite);
   if (one('SELECT 1 FROM users WHERE email=?', b.email)) throw new UserError('这个邮箱已经注册过了，请直接登录');
-  const pass = await hashPass(b.password), now = Date.now();
-  let id; try { id = tx(() => insert('users', { shop_id: insert('shops', { name: b.shop, market: b.market, slug: rid(6), rules: JSON.stringify(['不要用夸张的词，比如“全网最好”']), created: now, seen: now }), email: b.email, pass, created: now })); } catch { throw new UserError('这个邮箱已经注册过了，请直接登录'); }
-  signIn(r, id); return { ok: 1 };
+  signIn(r, newUser(b, { email: b.email, pass: await hashPass(b.password) })); return { ok: 1 };
 });
+
+/* ---------- Google 登录 ---------- */
+app.get('/login/google', async (q, r) => { limit('g' + q.ip, 40); return r.redirect(googleReady() ? startFlow(q, r, {}) : '/'); });
+app.post('/api/google/bind', async (q, r) => { if (!googleReady()) throw new UserError('Google 登录还没开通'); return { url: startFlow(q, r, { bind_user: q.user.id, bind_session: q.sid }) }; });
+app.post('/api/google/unbind', async q => { if (!q.user.pass) throw new UserError('先设置一个密码，再解除 Google，否则就登录不了了'); run('UPDATE users SET google_sub=NULL WHERE id=?', q.user.id); return { ok: 1 }; });
+app.get('/login/google/callback', async (q, r) => {
+  limit('g' + q.ip, 40); const f = flow(q), home = m => r.redirect(m ? `/?fail=${encodeURIComponent(m)}` : '/');
+  if (!f?.state || f.state !== String(q.query.state || '')) return home('登录超时了，请再点一次');
+  run('UPDATE google_flows SET state=NULL WHERE id=?', f.id); // 只能用一次
+  if (!q.query.code) { endFlow(q, r); return home('你取消了 Google 登录'); }
+  let g; try { g = await googleUser(String(q.query.code), f); } catch (e) { endFlow(q, r); if (e instanceof UserError) return home(e.message); throw e; }
+  const u = one('SELECT * FROM users WHERE google_sub=?', g.sub);
+  if (f.bind_user) {
+    endFlow(q, r); if (!one('SELECT 1 FROM sessions WHERE token=? AND user_id=? AND expires>?', f.bind_session, f.bind_user, Date.now())) return home('请先登录，再绑定 Google');
+    if (u && u.id !== f.bind_user) return home('这个 Google 账号已经用在另一个店铺了');
+    run('UPDATE users SET google_sub=? WHERE id=?', g.sub, f.bind_user); return r.redirect(`/?ok=${encodeURIComponent('Google 已绑定，下次可以直接用它登录')}#prefs`);
+  }
+  if (u) { endFlow(q, r); signIn(r, u.id); return home(); }
+  // 邮箱注册时没有验证过归属，所以同名邮箱不能自动合并，否则别人可以抢注后接管
+  if (one('SELECT 1 FROM users WHERE email=?', g.email)) { endFlow(q, r); return home('这个邮箱已有店铺。请先用密码登录，再到“设置”里绑定 Google'); }
+  run('UPDATE google_flows SET sub=?,email=? WHERE id=?', g.sub, g.email, f.id); return home();
+});
+app.post('/api/signup-google', async (q, r) => {
+  limit('up' + q.ip, 10); const b = parse(z.object(ShopIn), q.body), f = flow(q); if (!f?.sub) throw new UserError('等太久了，请重新点“用 Google 登录”');
+  checkInvite(b.invite); const id = newUser(b, { email: f.email, pass: '', google_sub: f.sub }); endFlow(q, r); signIn(r, id); return { ok: 1 };
+});
+app.post('/api/signup-google/cancel', async (q, r) => { endFlow(q, r); return { ok: 1 }; });
 app.post('/api/login', async (q, r) => {
   const b = parse(z.object({ email: Email, password: z.string().max(200) }), q.body); limit('in' + q.ip, 40); limit('in' + b.email, 10);
   const u = one('SELECT * FROM users WHERE email=?', b.email);
@@ -76,11 +115,12 @@ app.post('/api/login', async (q, r) => {
 });
 app.post('/api/logout', async (q, r) => { run('DELETE FROM sessions WHERE token=?', q.sid); r.clearCookie(SID, { path: '/' }); return { ok: 1 }; });
 app.post('/api/password', async q => {
-  limit('pw' + q.user.id, 8); const b = parse(z.object({ old: z.string().max(200), password: z.string().max(200) }), q.body);
-  if (!await checkPass(b.old, q.user.pass)) throw new UserError('现在的密码不对'); if (b.password.length < 8) throw new UserError('密码至少 8 位');
+  limit('pw' + q.user.id, 8); const b = parse(z.object({ old: z.string().max(200).default(''), password: z.string().max(200) }), q.body);
+  if (q.user.pass && !await checkPass(b.old, q.user.pass)) throw new UserError('现在的密码不对'); if (b.password.length < 8) throw new UserError('密码至少 8 位');
   run('UPDATE users SET pass=? WHERE id=?', await hashPass(b.password), q.user.id); run('DELETE FROM sessions WHERE user_id=? AND token<>?', q.user.id, q.sid); return { ok: 1 };
 });
-app.post('/api/delete-shop', async (q, r) => { limit('del' + q.user.id, 5); if (!await checkPass(parse(z.object({ password: z.string().max(200) }), q.body).password, q.user.pass)) throw new UserError('密码不对'); await core.deleteShop(q.shop); r.clearCookie(SID, { path: '/' }); return { ok: 1 }; });
+app.post('/api/delete-shop', async (q, r) => { limit('del' + q.user.id, 5); const b = parse(z.object({ password: z.string().max(200) }), q.body);
+  if (q.user.pass ? !await checkPass(b.password, q.user.pass) : b.password.trim() !== core.shopOf(q.shop).name) throw new UserError(q.user.pass ? '密码不对' : '店铺名不对');  await core.deleteShop(q.shop); r.clearCookie(SID, { path: '/' }); return { ok: 1 }; });
 
 /* ---------- 页面需要的全部状态 ---------- */
 app.get('/api/state', async q => {
@@ -91,7 +131,7 @@ app.get('/api/state', async q => {
   const posts = all("SELECT * FROM posts WHERE shop_id=? AND (at>? OR status='draft') ORDER BY at", id, now - 30 * DAY), targets = group(all('SELECT id,post_id,platform,caption,status,error,permalink,published_at,options FROM targets WHERE shop_id=?', id), 'post_id');
   const pend = one('SELECT data FROM pending_pages WHERE shop_id=? AND expires>?', id, now);
   return {
-    ai: publicAi(id), email: q.user.email, shop: { name: s.name, market: s.market, tz: MARKETS[s.market].tz, rules: j(s.rules), bio: `${cfg.appUrl}/s/${s.slug}`, bioReady: !!s.bio_ready }, markets: Object.entries(MARKETS).map(([k, m]) => [k, m.zh]),
+    ai: publicAi(id), email: q.user.email, hasPass: !!q.user.pass, google: googleReady() ? !!q.user.google_sub : null, shop: { name: s.name, market: s.market, tz: MARKETS[s.market].tz, rules: j(s.rules), bio: `${cfg.appUrl}/s/${s.slug}`, bioReady: !!s.bio_ready }, markets: Object.entries(MARKETS).map(([k, m]) => [k, m.zh]),
     platforms: Object.keys(NAMES).map(p => { const a = core.account(id, p); return { id: p, name: NAMES[p], ready: configured(p), account: a ? a.name : null, status: a?.status || null }; }),
     pickPage: pend ? JSON.parse(unseal(pend.data)).map(p => ({ id: p.ext_id, name: p.name })) : null,
     products: all('SELECT id,name,price,link,status,error FROM products WHERE shop_id=? ORDER BY id DESC', id).map(p => ({ ...p, facts: facts[p.id] || [], media: media[p.id] || [] })),

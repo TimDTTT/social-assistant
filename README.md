@@ -92,6 +92,26 @@ sudo docker compose cp tiktok你的文件.txt app:/data/media/
 sudo docker compose cp tiktok你的文件.txt app:/data/verify/
 ```
 
+### 开通 Google 登录（可选）
+
+1. 打开 https://console.cloud.google.com ，新建一个项目。
+2. 在 Google Auth Platform 里填应用名称、联系邮箱，用户类型选 External。首页填 `https://你的域名`，隐私政策填 `https://你的域名/privacy`。
+3. 新建 Client，类型选 Web application，在 Authorized redirect URIs 填：`https://你的域名/login/google/callback`
+4. 把得到的 Client ID 和 Client secret 填进服务器的 `.env`。旧版本装的没有这两行，自己加上：
+
+```
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+```
+
+5. 重新启动，再到后台的 Audience 页点 Publish app。
+
+```bash
+sudo docker compose up -d
+```
+
+系统只取邮箱和账号编号，不需要申请敏感权限。没做品牌验证前也能登录，只是授权页不显示你的名称和图标。第一次登录仍要填邀请码。同邮箱已用密码注册过的，要先用密码登录，再到“设置”里绑定。
+
 ### 4. 卖家接入 AI
 
 卖家在“设置 → AI”里选一家，粘贴密钥。系统会先真的调用一次，通过了才保存。
@@ -144,4 +164,4 @@ npm test
 
 ## 代码位置
 
-`src/core.js` 业务规则，`src/worker.js` 定时任务，`src/platforms.js` 三个平台接口，`src/ai.js` 提示词和 AI 接口，`src/aikey.js` 卖家的 AI 密钥，`src/server.js` 接口，`public/app.js` 界面。
+`src/core.js` 业务规则，`src/worker.js` 定时任务，`src/platforms.js` 三个平台接口，`src/ai.js` 提示词和 AI 接口，`src/aikey.js` 卖家的 AI 密钥，`src/google.js` Google 登录，`src/server.js` 接口，`public/app.js` 界面。

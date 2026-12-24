@@ -1,6 +1,7 @@
 import { IC } from './icons.js';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';'), $ = q => document.querySelector(q);
 const ic = k => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${IC[k]}</svg>`;
+const GG = '<svg width="20" height="20" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>';
 const LOGO = '<div class="logo"><img src="/icon.svg" width="32" height="32" alt="">社媒助理</div>';
 let shown = null, boot, S, R = null, view = 'today', sheet = null, tt, raw = '', cur = null, lang = 'zh', mode = 'login', creator = null, busy = false, tk = {};
 const noTk = () => ({ on: {}, privacy: '', comment: false, duet: false, stitch: false, disclose: false, organic: false, branded: false });
@@ -107,7 +108,7 @@ const V = {
     <section class="card st"><h2>写作要求</h2><p class="m">每条内容都会遵守。你修改内容时提的长期要求也会记在这里。</p>${S.shop.rules.map((r, i) => `<div class="li"><span>${esc(r)}</span><button class="ico" data-a="unrule" data-v="${i}" aria-label="删除">${ic('x')}</button></div>`).join('')}<form class="row" data-f="rule"><input name="r" maxlength="80" placeholder="例如：语气轻松一点" aria-label="新要求" style="flex:1 1 200px;width:auto"><button class="alt">添加</button></form></section>
     <section class="card st"><h2>主页链接</h2><p class="m">Instagram 和 TikTok 的正文不能点链接。把这个网址放进两边的个人主页，客户就能从那里点进你的商品。</p><div class="capt">${esc(S.shop.bio)}</div><div class="row"><button class="alt" data-a="copy" data-v="${esc(S.shop.bio)}">复制</button><label class="row"><input class="tg" type="checkbox" data-c="bio" ${S.shop.bioReady ? 'checked' : ''}>我已经放好了</label></div><p class="m">打开后，文案会加上“链接在主页”。</p></section>
     <section class="card"><form class="st" data-f="shop"><h2>店铺</h2><label class="f">店铺名<input name="name" value="${esc(S.shop.name)}" maxlength="60" required></label><label class="f">主要市场<select name="market">${S.markets.map(m => `<option value="${m[0]}" ${m[0] === S.shop.market ? 'selected' : ''}>${m[1]}</option>`).join('')}</select></label><div><button class="alt">保存</button></div></form></section>
-    <section class="card st"><h2>账户</h2><p class="m">${esc(S.email)}</p><div class="row"><button class="alt" data-a="sheet" data-v="pw">改密码</button><button class="alt" data-a="logout">退出登录</button><button class="txt err" data-a="sheet" data-v="gone">删除店铺和全部数据</button></div></section></div>`,
+    <section class="card st"><h2>账户</h2><p class="m">${esc(S.email)}</p>${S.google === null ? '' : `<div class="li"><div class="tight"><b>Google 登录</b><span class="m">${S.google ? '已绑定，可以直接用 Google 登录' : '绑定后不用再输密码'}</span></div>${S.google ? '<button class="alt" data-a="gunbind">解除</button>' : '<button class="alt" data-a="gbind">绑定</button>'}</div>`}<div class="row"><button class="alt" data-a="sheet" data-v="pw">${S.hasPass ? '改密码' : '设置密码'}</button><button class="alt" data-a="logout">退出登录</button><button class="txt err" data-a="sheet" data-v="gone">删除店铺和全部数据</button></div></section></div>`,
 };
 function pcard(p) {
   if (p.status === 'reading') return wait('正在读商品', '通常不到一分钟');
@@ -145,8 +146,8 @@ const T = {
   med: id => { const m = S.products.flatMap(p => p.media).find(x => x.id == id); return H('素材', `${m.kind === 'video' ? `<video controls playsinline src="/m/${m.file}"></video>` : `<img src="/m/${m.file}" alt="" style="max-width:100%;border-radius:14px">`}<button class="alt" data-a="dropM" data-v="${m.id}">删除</button>`); },
   own: id => { const c = S.inbox.find(x => x.id == id); return H(`回复 ${esc(c.author)}`, `<p>${esc(c.zh || c.text)}</p>${tk.text ? `<div class="rep"><span>${esc(tk.zh)}</span><b>${esc(tk.text)}</b></div><div class="row"><button class="go" data-a="ownsend" data-v="${c.id}">发送</button><button class="alt" data-a="ownback">再改改</button></div>` : `<form class="st" data-f="own" data-v="${c.id}"><label class="f">用中文写，会翻成客户的语言<textarea name="zh" maxlength="500" required>${esc(tk.zh || '')}</textarea></label><button class="go lg">翻译看看</button></form>`}`); },
   off: id => H(`断开 ${nameOf(id)}？`, `<p>断开后，已经排好的内容不会再发到 ${nameOf(id)}。已发布的不受影响。</p><button class="go lg" data-a="off" data-v="${id}">断开</button>`),
-  pw: () => H('改密码', '<form class="st" data-f="pw"><label class="f">现在的密码<input type="password" name="old" autocomplete="current-password" required></label><label class="f">新密码，至少 8 位<input type="password" name="password" minlength="8" autocomplete="new-password" required></label><button class="go lg">保存</button></form>'),
-  gone: () => H('删除全部数据？', '<p>商品、素材、内容、留言和账号连接都会立即删除，无法恢复。已经发到社媒上的内容不会被删。</p><form class="st" data-f="gone"><label class="f">输入密码确认<input type="password" name="password" autocomplete="current-password" required></label><button class="alt err">确认删除</button></form>'),
+  pw: () => H(S.hasPass ? '改密码' : '设置密码', '<form class="st" data-f="pw">' + (S.hasPass ? '<label class="f">现在的密码<input type="password" name="old" autocomplete="current-password" required></label>' : '') + '<label class="f">新密码，至少 8 位<input type="password" name="password" minlength="8" autocomplete="new-password" required></label><button class="go lg">保存</button></form>'),
+  gone: () => H('删除全部数据？', '<p>商品、素材、内容、留言和账号连接都会立即删除，无法恢复。已经发到社媒上的内容不会被删。</p><form class="st" data-f="gone">' + (S.hasPass ? '<label class="f">输入密码确认<input type="password" name="password" autocomplete="current-password" required></label>' : '<label class="f">输入店铺名确认<input name="password" autocomplete="off" required></label>') + '<button class="alt err">确认删除</button></form>'),
 };
 const open = v => { const [k, a] = v.split(':'); if (k === 'pics') tk = { ids: [...S.posts.find(x => x.id === cur).media] }; if (k === 'own') tk = {}; if (k === 'ai') tk = { p: S.ai?.provider || 'deepseek' }; sheet = [k, a]; drawSheet(); };
 function drawSheet() { const d = $('#sheet'); if (!sheet) { if (d.open) d.close(); return; } let h; try { h = T[sheet[0]](sheet[1]); } catch { sheet = null; return drawSheet(); } d.innerHTML = h; if (!d.open) d.showModal(); }
@@ -155,7 +156,9 @@ function draw() {
   drawSheet(); const root = $('#root');
   if (!boot.signedIn || !S) {
     document.body.classList.remove('full'); const up = mode === 'signup';
-    root.innerHTML = `${boot.demo ? '<div class="demo-bar">演示模式：内容是示例句式，不会真的发布</div>' : ''}<div class="auth"><form class="card" data-f="auth">${LOGO}<h2>${up ? '创建店铺' : '登录'}</h2>${up ? `<label class="f">店铺名<input name="shop" maxlength="60" required></label><label class="f">主要市场<select name="market">${[['US', '美国'], ['GB', '英国'], ['CA', '加拿大'], ['AU', '澳大利亚'], ['DE', '德国'], ['FR', '法国'], ['ES', '西班牙'], ['IT', '意大利'], ['JP', '日本']].map(m => `<option value="${m[0]}">${m[1]}</option>`).join('')}</select></label>` : ''}<label class="f">邮箱<input type="email" name="email" autocomplete="email" required></label><label class="f">密码${up ? '，至少 8 位' : ''}<input type="password" name="password" ${up ? 'minlength="8"' : ''} autocomplete="${up ? 'new' : 'current'}-password" required></label>${up && boot.invite ? '<label class="f">邀请码<input name="invite" required></label>' : ''}<button class="go lg">${up ? '开始使用' : '登录'}</button><button type="button" class="txt" data-a="mode">${up ? '已经有账号，去登录' : '第一次来，创建店铺'}</button><p class="m">${up ? '创建即表示同意' : ''}<a href="/terms" target="_blank">服务条款</a>和<a href="/privacy" target="_blank">隐私政策</a></p></form></div>`;
+    const g = boot.googleEmail, shopIn = `<label class="f">店铺名<input name="shop" maxlength="60" required></label><label class="f">主要市场<select name="market">${[['US', '美国'], ['GB', '英国'], ['CA', '加拿大'], ['AU', '澳大利亚'], ['DE', '德国'], ['FR', '法国'], ['ES', '西班牙'], ['IT', '意大利'], ['JP', '日本']].map(m => `<option value="${m[0]}">${m[1]}</option>`).join('')}</select></label>`, inv = boot.invite ? '<label class="f">邀请码<input name="invite" required></label>' : '', legal = '<a href="/terms" target="_blank">服务条款</a>和<a href="/privacy" target="_blank">隐私政策</a>';
+    root.innerHTML = `${boot.demo ? '<div class="demo-bar">演示模式：内容是示例句式，不会真的发布</div>' : ''}<div class="auth">${g ? `<form class="card" data-f="gauth">${LOGO}<div class="tight"><h2>还差一步</h2><p class="m">已用 ${esc(g)} 登录，填一下店铺就能开始。</p></div>${shopIn}${inv}<button class="go lg">开始使用</button><button type="button" class="txt" data-a="gcancel">换个方式登录</button><p class="m">创建即表示同意${legal}</p></form>`
+      : `<form class="card" data-f="auth">${LOGO}<h2>${up ? '创建店铺' : '登录'}</h2>${boot.google ? `<a class="btn gg" href="/login/google">${GG}用 Google ${up ? '注册' : '登录'}</a><div class="or">或者用邮箱</div>` : ''}${up ? shopIn : ''}<label class="f">邮箱<input type="email" name="email" autocomplete="email" required></label><label class="f">密码${up ? '，至少 8 位' : ''}<input type="password" name="password" ${up ? 'minlength="8"' : ''} autocomplete="${up ? 'new' : 'current'}-password" required></label>${up ? inv : ''}<button class="go lg">${up ? '开始使用' : '登录'}</button><button type="button" class="txt" data-a="mode">${up ? '已经有账号，去登录' : '第一次来，创建店铺'}</button><p class="m">${up ? '创建即表示同意' : ''}${legal}</p></form>`}</div>`;
     return;
   }
   const full = view === 'review'; document.body.classList.toggle('full', full); const n = drafts().length, c = waiting().length, b = (k, i, l, m = '', x = '') => `<button class="${x}" data-a="nav" data-v="${k}" ${view === k ? 'aria-current="page"' : ''}>${ic(i)}${l}${m}</button>`;
@@ -181,6 +184,8 @@ const A = {
   reopen: async v => { close(); $('#toast').innerHTML = ''; if (await act(() => api(`posts/${v}/reopen`, {}))) { cur = +v; view = 'review'; draw(); } },
   target: v => { const [i, d] = v.split(':'); act(() => api(`targets/${i}/${d}`, {}), d === 'retry' ? '已重新安排，几分钟内发出' : ''); },
   fact: async v => { const [i, k] = v.split(':'), r = await act(() => api('facts/' + i, { ok: k === '1' })); if (r?.pulled) toast(`${r.pulled} 条已排好的内容退回，请重新确认`); },
+  gbind: async () => { try { location.href = (await api('google/bind', {})).url; } catch (e) { toast(e.message); } }, gunbind: () => act(() => api('google/unbind', {}), '已解除'),
+  gcancel: async () => { await api('signup-google/cancel', {}).catch(() => {}); boot.googleEmail = null; draw(); },
   aipick(v) { const k = $('#sheet [name=key]')?.value; tk.p = v; drawSheet(); if (k) $('#sheet [name=key]').value = k; }, aicheck: () => act(() => api('ai/check', {}), 'AI 可以用了'), airemove: () => act(() => api('ai/remove', {}), '已移除'),
   confirm: v => act(() => api(`products/${v}/confirm`, {}), '记住了'), dropP: async v => { if (await act(() => api(`products/${v}/delete`, {}), '已删除')) close(); }, dropM: async v => { if (await act(() => api(`media/${v}/delete`, {}), '已删除')) close(); },
   mpick(v) { const m = prod(S.posts.find(x => x.id === cur).product_id).media, one = m.find(x => x.id == v), vid = i => m.find(x => x.id === i)?.kind === 'video'; v = +v; if (tk.ids.includes(v)) tk.ids = tk.ids.filter(x => x !== v); else if (one.kind === 'video') tk.ids = [v]; else { tk.ids = tk.ids.filter(i => !vid(i)); if (tk.ids.length < 4) tk.ids.push(v); else toast('最多 4 张'); } drawSheet(); },
@@ -193,6 +198,7 @@ const A = {
 };
 async function doEdit(t) { const r = await act(() => { toast('正在修改…'); return api(`posts/${cur}/edit`, { instruction: t }); }); if (!r) return; close(); draw(); r.remembered ? toast('改好了，以后都会这样：' + r.remembered, ['不用记', 'unrule', S.shop.rules.indexOf(r.remembered)]) : toast(r.note || (r.changed ? '改好了' : '没有需要改的')); }
 const F = {
+  async gauth(d) { await api('signup-google', Object.fromEntries(d)); boot.signedIn = true; boot.googleEmail = null; view = 'today'; await load(true); },
   async auth(d) { const f = Object.fromEntries(d); await api(mode, f); boot.signedIn = true; view = 'today'; await load(true); },
   async add(d, f) { const b = new FormData(); b.append('url', d.get('url')); b.append('text', d.get('text')); for (const x of f.files.files) b.append('files', x); toast('正在上传…'); await api('products', b, 1); close(); $('#toast').innerHTML = ''; if (view !== 'today') view = 'products'; await load(true); },
   ai: async d => { toast('正在检查密钥…'); await api('ai', { provider: tk.p, key: d.get('key') || '' }); close(); await load(true); toast('AI 已接入'); },
@@ -202,7 +208,7 @@ const F = {
   own: async (d, f) => { tk.zh = d.get('zh'); tk.text = (await api(`inbox/${f.dataset.v}/translate`, { zh: tk.zh })).text; drawSheet(); },
   rule: async (d, f) => { if (!d.get('r').trim()) return; await api('shop', { rules: [...S.shop.rules, d.get('r')] }); f.reset(); await load(true); },
   shop: async d => { await api('shop', Object.fromEntries(d)); await load(true); toast('已保存'); },
-  pw: async d => { await api('password', Object.fromEntries(d)); close(); toast('密码改好了'); },
+  pw: async d => { await api('password', Object.fromEntries(d)); close(); await load(true); toast('密码已保存'); },
   gone: async d => { await api('delete-shop', Object.fromEntries(d)); close(); boot.signedIn = false; S = null; raw = ''; draw(); toast('已全部删除'); },
 };
 const C = {
@@ -218,7 +224,7 @@ $('#sheet').addEventListener('close', () => sheet = null); $('#sheet').addEventL
 
 const q = new URLSearchParams(location.search), h = location.hash.slice(1);
 boot = await fetch('/api/boot').then(r => r.json()); if (boot.signedIn) await load(true).catch(() => {}); 
-if (q.has('ok') || q.has('fail')) { history.replaceState(null, '', '/#prefs'); }
+if (q.has('ok') || q.has('fail')) { history.replaceState(null, '', S ? '/#prefs' : '/'); }
 if (S && h === 'pick') { view = 'prefs'; draw(); open('page'); } else if (S && V[h]) go(h); else draw();
 if (q.get('ok') || q.get('fail')) toast(q.get('ok') || q.get('fail'));
 let last = 0; setInterval(() => { if (!S || busy || document.hidden) return; const fast = S.jobs.some(j => j.status === 'running') || S.posts.some(p => p.targets.some(t => t.status === 'working')); if (Date.now() - last > (fast || boot.demo ? 2500 : 45000)) { last = Date.now(); load().catch(() => {}); } }, 1000);

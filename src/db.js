@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS shops(id INTEGER PRIMARY KEY, name TEXT NOT NULL, mar
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, shop_id INTEGER NOT NULL REFERENCES shops(id) ON DELETE CASCADE, email TEXT UNIQUE NOT NULL, pass TEXT NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS oauth_states(state TEXT PRIMARY KEY, shop_id INTEGER NOT NULL REFERENCES shops(id) ON DELETE CASCADE, session TEXT NOT NULL, platform TEXT NOT NULL, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS google_flows(id TEXT PRIMARY KEY, state TEXT, nonce TEXT, verifier TEXT, bind_user INTEGER REFERENCES users(id) ON DELETE CASCADE, bind_session TEXT, sub TEXT, email TEXT, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS pending_pages(shop_id INTEGER PRIMARY KEY REFERENCES shops(id) ON DELETE CASCADE, data TEXT NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS accounts(id INTEGER PRIMARY KEY, shop_id INTEGER NOT NULL REFERENCES shops(id) ON DELETE CASCADE, platform TEXT NOT NULL, ext_id TEXT NOT NULL, name TEXT NOT NULL, token TEXT NOT NULL, refresh TEXT, expires INTEGER, status TEXT NOT NULL DEFAULT 'ok', created INTEGER NOT NULL, UNIQUE(shop_id, platform));
 CREATE TABLE IF NOT EXISTS products(id INTEGER PRIMARY KEY, shop_id INTEGER NOT NULL REFERENCES shops(id) ON DELETE CASCADE, name TEXT NOT NULL, name_local TEXT NOT NULL DEFAULT '', price TEXT NOT NULL DEFAULT '', link TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'reading', error TEXT, created INTEGER NOT NULL);
@@ -27,6 +28,10 @@ CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, shop_id INTEGER NOT NULL
 CREATE TABLE IF NOT EXISTS ai_keys(shop_id INTEGER PRIMARY KEY REFERENCES shops(id) ON DELETE CASCADE, provider TEXT NOT NULL, key TEXT NOT NULL, hint TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'ok', error TEXT, updated INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS usage(shop_id INTEGER NOT NULL REFERENCES shops(id) ON DELETE CASCADE, day TEXT NOT NULL, calls INTEGER NOT NULL DEFAULT 0, input INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(shop_id, day));
 `);
+
+// 旧版本升级：给用户表补上 Google 账号编号
+if (!db.pragma('table_info(users)').some(c => c.name === 'google_sub')) db.exec('ALTER TABLE users ADD COLUMN google_sub TEXT');
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_google ON users(google_sub)');
 
 const cache = new Map();
 const st = sql => { let s = cache.get(sql); if (!s) cache.set(sql, s = db.prepare(sql)); return s; };
