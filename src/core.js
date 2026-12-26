@@ -64,10 +64,11 @@ export function dropMedia(shopId, id) {
 export function dropProduct(shopId, id) {
   own('products', shopId, id);
   if (one("SELECT 1 FROM posts p JOIN targets t ON t.post_id=p.id WHERE p.product_id=?", id)) throw new UserError('这个商品已有发布记录，删除会丢失数据。可以先不再为它写内容。');
+  if (one("SELECT 1 FROM reddit WHERE product_id=? AND status='posted'", id)) throw new UserError('这个商品在 Reddit 发过帖，删除会丢失记录。可以先删掉那条记录。');
   const files = all('SELECT * FROM media WHERE product_id=?', id); run('DELETE FROM products WHERE id=?', id); dropFiles(files);
 }
 const known = p => all("SELECT zh FROM facts WHERE product_id=? AND status='ok'", p.id).map(f => f.zh);
-const asBrief = p => ({ id: p.id, name: p.name, name_local: p.name_local, price: p.price || null, facts: known(p) });
+export const asBrief = p => ({ id: p.id, name: p.name, name_local: p.name_local, price: p.price || null, facts: known(p) });
 
 /* ---------- 一周内容 ---------- */
 export const usable = shopId => all("SELECT * FROM products p WHERE shop_id=? AND status='ready' AND EXISTS(SELECT 1 FROM media WHERE product_id=p.id) AND EXISTS(SELECT 1 FROM facts WHERE product_id=p.id AND status='ok')", shopId);
@@ -94,7 +95,7 @@ async function write(shop, products, count) {
   return posts;
 }
 const tidyTags = t => t.map(x => x.replace(/[#\s]/g, '')).filter(Boolean).slice(0, 5);
-const sourcesOf = p => [p.name, p.name_local, p.price, ...known(p)];
+export const sourcesOf = p => [p.name, p.name_local, p.price, ...known(p)];
 const warnOf = stray => stray.length ? `“${stray.join('、')}”在商品资料里找不到依据，请核对` : null;
 const row = p => ({ product_id: p.product_id, topic: p.topic, title: p.title.slice(0, 40), why: p.why.slice(0, 120), lines: JSON.stringify(p.lines), tags: JSON.stringify(p.tags), media: JSON.stringify(p.media_ids), warn: warnOf(p.stray) });
 

@@ -11,6 +11,7 @@ import cfg from './config.js';
 import { ai } from './ai.js';
 import { aiRow, dropKey, mark, openKey, publicAi, requireAi, saveKey } from './aikey.js';
 import * as core from './core.js';
+import * as reddit from './reddit.js';
 import { googleReady, googleUrl, googleUser } from './google.js';
 import { all, one, run, tx, insert } from './db.js';
 import { legal, shopPage } from './pages.js';
@@ -137,6 +138,7 @@ app.get('/api/state', async q => {
     products: all('SELECT id,name,price,link,status,error FROM products WHERE shop_id=? ORDER BY id DESC', id).map(p => ({ ...p, facts: facts[p.id] || [], media: media[p.id] || [] })),
     posts: posts.map(p => { const link = one('SELECT link FROM products WHERE id=?', p.product_id).link; return { ...p, lines: j(p.lines), tags: j(p.tags), media: j(p.media), targets: targets[p.id] || [], xCut: p.status === 'draft' ? core.xCut(p, link) : 0, captions: p.status === 'draft' ? Object.fromEntries(Object.keys(NAMES).map(k => [k, core.caption(s, p, k, !link ? '' : k === 'x' ? `${cfg.appUrl}/r/…` : '（自动加上可统计点击的商品链接）')])) : null }; }),
     inbox: all("SELECT i.id,i.author,i.text,i.zh,i.kind,i.source,i.replies,i.status,i.reply,i.error,i.at,t.platform,t.permalink,p.title FROM inbox i JOIN targets t ON t.id=i.target_id JOIN posts p ON p.id=t.post_id WHERE i.shop_id=? AND (i.status IN('new','check') OR i.at>?) ORDER BY i.at DESC LIMIT 100", id, now - 7 * DAY).map(c => ({ ...c, replies: c.replies ? j(c.replies) : [] })),
+    reddit: reddit.list(id),
     jobs: all("SELECT id,kind,ref,status,error FROM jobs WHERE shop_id=? AND (status='running' OR created>?) ORDER BY id", id, now - 10 * MIN),
   };
 });
@@ -177,6 +179,7 @@ app.post('/api/products/:id', async q => {
   const id = parse(Id, q.params.id), p = core.own('products', q.shop, id), b = parse(z.object({ name: z.string().trim().min(1).max(60), price: z.string().trim().max(30), link: z.union([z.literal(''), z.string().trim().url().max(2000).regex(/^https?:\/\//)]) }).partial(), q.body);
   run('UPDATE products SET name=?,price=?,link=? WHERE id=?', b.name ?? p.name, b.price ?? p.price, b.link ?? p.link, id);
   let pulled = 0;
+  if (b.price !== undefined && b.price !== p.price && p.price) for (const d of all("SELECT id,title,body FROM reddit WHERE product_id=? AND status='ready'", id)) if ((d.title + d.body).includes(p.price)) run('UPDATE reddit SET warn=? WHERE id=?', `价格已从 ${p.price} 改为 ${b.price || '空'}，这篇还是旧价格`, d.id);
   if (b.price !== undefined && b.price !== p.price && p.price) for (const x of all("SELECT * FROM posts WHERE product_id=? AND status IN('draft','approved')", id)) if (x.lines.includes(p.price)) {
     try { if (x.status === 'approved') { core.reopen(q.shop, x.id); pulled++; } run('UPDATE posts SET warn=?,rev=rev+1 WHERE id=?', `价格已从 ${p.price} 改为 ${b.price || '空'}，这条还是旧价格`, x.id); } catch {}
   }
@@ -187,6 +190,7 @@ app.post('/api/products/:id/confirm', async q => { const id = parse(Id, q.params
 app.post('/api/products/:id/facts', async q => { const id = parse(Id, q.params.id); core.own('products', q.shop, id); insert('facts', { shop_id: q.shop, product_id: id, zh: parse(z.object({ zh: z.string().trim().min(2).max(200) }), q.body).zh, status: 'ok' }); return { ok: 1 }; });
 app.post('/api/facts/:id', async q => {
   const f = core.own('facts', q.shop, parse(Id, q.params.id)), { ok } = parse(z.object({ ok: z.boolean() }), q.body); run('UPDATE facts SET status=? WHERE id=?', ok ? 'ok' : 'no', f.id);
+  if (!ok && f.status === 'ok') run("UPDATE reddit SET warn=? WHERE product_id=? AND status='ready' AND fit<>'no'", `你去掉了“${f.zh}”，请确认这篇没有提到它`, f.product_id);
   // 否定了一个用过的卖点：已排好的相关内容退回重新确认
   let pulled = 0; if (!ok && f.status === 'ok') for (const x of all("SELECT id FROM posts WHERE product_id=? AND status='approved'", f.product_id)) try { core.reopen(q.shop, x.id); run('UPDATE posts SET warn=?,rev=rev+1 WHERE id=?', `你去掉了“${f.zh}”，请确认这条没有提到它`, x.id); pulled++; } catch {}
   return { pulled };
@@ -215,6 +219,22 @@ app.post('/api/targets/:id/:do', async q => {
   if (q.params.do === 'skip' && ['failed', 'check'].includes(t.status)) { run("UPDATE targets SET status='skipped' WHERE id=?", t.id); return { ok: 1 }; }
   if (q.params.do === 'skip' && t.status === 'pending' && t.error && t.ref === '{}') { run("UPDATE targets SET status='skipped' WHERE id=?", t.id); return { ok: 1 }; }
   throw new UserError('这条状态已经变了，请刷新页面');
+});
+
+/* ---------- Reddit 发帖助手 ---------- */
+const writeReddit = (s, id, text) => core.startJob(s, 'reddit', id, async () => { try { await reddit.write(s, id, text); } catch (e) { reddit.failed(id, e instanceof UserError ? e.message : '没写成，请再试一次'); throw e; } });
+app.post('/api/reddit', async q => {
+  requireAi(q.shop); const id = reddit.create(q.shop, parse(z.object({ product_id: Id, community: z.string().trim().max(200), rules: z.string().trim().max(8000), note: z.string().trim().max(1500).default('') }), q.body));
+  writeReddit(q.shop, id); return { id };
+});
+app.post('/api/reddit/:id/:do', async q => {
+  const id = parse(Id, q.params.id), s = q.shop;
+  switch (q.params.do) {
+    case 'edit': { const { instruction } = parse(z.object({ instruction: z.string().trim().max(500).default('') }), q.body); core.own('reddit', s, id); requireAi(s); reddit.claim(s, id); writeReddit(s, id, instruction); return { ok: 1 }; }
+    case 'posted': reddit.posted(s, id, parse(z.object({ url: z.string().trim().max(500) }), q.body).url); return { ok: 1 };
+    case 'delete': reddit.drop(s, id); return { ok: 1 };
+  }
+  throw new UserError('找不到这个操作', 404);
 });
 
 /* ---------- 留言 ---------- */

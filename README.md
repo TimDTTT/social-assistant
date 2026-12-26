@@ -180,8 +180,13 @@ npm test
 - YouTube 的数据不和别的平台相加，30 天内刷新或删除；断开 YouTube 或 X 会删掉从它们那里收到的留言和数据。这是平台规定。
 - 每张业务表都带店铺编号，每次读写都要核对。
 
+## Reddit 发帖助手
+
+Reddit 不连接接口，也不要卖家的密码。卖家粘贴社区规则，AI 先判断能不能发，再写草稿，由卖家自己去 Reddit 发，最后贴回帖子链接。禁止推广的社区不写草稿；其余草稿都要写明自己是卖家，不替卖家编经历。它不需要申请平台权限，更新后就能用。
+
 ## 目前的限制
 
+- Reddit 不能自动发，也收不到留言和数据。
 - TikTok 不开放留言读写，留言要去 TikTok 里回。
 - YouTube 只发竖屏或方形视频（Shorts），不发图片和横屏视频。
 - X 每条最多 280 字符，放不下的句子会整句去掉，确认页会提示。
@@ -191,4 +196,4 @@ npm test
 
 ## 代码位置
 
-`src/core.js` 业务规则，`src/worker.js` 定时任务，`src/platforms.js` 各平台接口，`src/xtext.js` X 的字数计算，`src/ai.js` 提示词和 AI 接口，`src/aikey.js` 卖家的 AI 密钥，`src/google.js` Google 登录，`src/server.js` 接口，`public/app.js` 界面。
+`src/core.js` 业务规则，`src/worker.js` 定时任务，`src/platforms.js` 各平台接口，`src/xtext.js` X 的字数计算，`src/reddit.js` Reddit 发帖助手，`src/ai.js` 提示词和 AI 接口，`src/aikey.js` 卖家的 AI 密钥，`src/google.js` Google 登录，`src/server.js` 接口，`public/app.js` 界面。

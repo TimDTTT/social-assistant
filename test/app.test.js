@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
 import sharp from 'sharp';
 Object.assign(process.env, { DEMO: '1', DEMO_DELAY: '0', DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'sa-')), APP_URL: 'http://localhost:3000', INVITE_CODE: 'abc' });
-const { app } = await import('../src/server.js'); const { one, all, run } = await import('../src/db.js'); const w = await import('../src/worker.js'); const { platforms } = await import('../src/platforms.js'); const core = await import('../src/core.js');
+const { app } = await import('../src/server.js'); const { one, all, run } = await import('../src/db.js'); const w = await import('../src/worker.js'); const { platforms } = await import('../src/platforms.js'); const core = await import('../src/core.js'); const reddit = await import('../src/reddit.js');
 const H = { origin: 'http://localhost:3000' };
 const client = () => { let c = ''; const f = async (url, body, extra = {}) => { const r = await app.inject({ method: body === undefined ? 'GET' : 'POST', url, headers: { ...H, cookie: c, ...extra }, ...(body === undefined ? {} : { payload: body }) }); const s = r.headers['set-cookie']; if (s) c = String(s).split(';')[0]; let d; try { d = r.json(); } catch {} return { code: r.statusCode, d, h: r.headers, text: r.body }; }; return f; };
 const idle = async s => { for (let i = 0; i < 200; i++) { const { d } = await s('/api/state'); if (!d.jobs.some(j => j.status === 'running')) return d; await new Promise(r => setTimeout(r, 20)); } throw new Error('job stuck'); };
@@ -105,6 +105,28 @@ test('YouTube 只收竖屏视频；X 放不下的整句去掉；YouTube 数据�
   const res = (await a('/api/results')).d, top = res.top.find(r => r.id === x.id), tx = one("SELECT * FROM targets WHERE post_id=? AND platform='x'", x.id); assert.equal(res.youtube.length, 1); assert.equal(top.engagement, tx.likes + tx.comments + tx.shares);
   await a('/api/accounts/youtube/disconnect', {}); assert.deepEqual(mine(), ['x']); assert.equal((await a('/api/results')).d.youtube.length, 0);
   run("UPDATE targets SET metrics_at=? WHERE post_id=?", Date.now() - 40 * 864e5, x.id); w.dropStale(); assert.ok(one("SELECT views v FROM targets WHERE post_id=? AND platform='x'", x.id).v != null);
+});
+test('Reddit 助手：先看规则再写，写明是卖家，编的数字会提醒，别人碰不到', async () => {
+  const pid = (await a('/api/state')).d.products.find(p => p.facts.some(f => f.status === 'ok')).id, mk = (x = {}, s = a) => s('/api/reddit', { product_id: pid, community: 'r/Camping', rules: 'Be kind. Sellers must disclose.', ...x }), get = async id => (await idle(a)).reddit.items.find(d => d.id === id);
+  for (const [s, n] of [['r/Camping', 'Camping'], ['/r/BuyItForLife/', 'BuyItForLife'], ['https://www.reddit.com/r/camping_gear/about/rules', 'camping_gear'], ['old.reddit.com/r/Camping?x=1', 'Camping'], ['camping', 'camping']]) assert.equal(reddit.community(s), n);
+  for (const s of ['露营', 'https://evil.com/r/Camping', 'r/a b', 'https://www.reddit.com/user/abc', 'x']) assert.throws(() => reddit.community(s), /社区名不对/, s);
+  assert.match((await mk({ community: '露营社区' })).d.error, /社区名/); assert.match((await mk({ rules: ' ' })).d.error, /规则/); assert.notEqual((await mk({}, b)).code, 200); const other = one('SELECT id FROM shops WHERE id<>(SELECT shop_id FROM products WHERE id=?)', pid).id; assert.throws(() => reddit.create(other, { product_id: pid, community: 'Camping', rules: 'ok', note: '' }), /找不到/);
+  const no = await get((await mk({ rules: 'No self-promotion.' })).d.id); assert.equal(no.fit, 'no'); assert.equal(no.body.length, 0); assert.equal(no.title, '');
+  const ask = await get((await mk({ rules: 'Ask the mods first' })).d.id); assert.equal(ask.fit, 'ask'); assert.ok(ask.mod.text);
+  const d = await get((await mk()).d.id); assert.equal(d.fit, 'ok'); assert.equal(d.status, 'ready'); assert.equal(d.warn, null); assert.match(d.body[0].text, /we sell/);
+  for (const [x, body] of [['edit', { instruction: '短' }], ['posted', { url: 'https://redd.it/a1' }], ['delete', {}]]) assert.equal((await b(`/api/reddit/${d.id}/${x}`, body)).code, 404);
+  assert.equal((await b('/api/state')).d.reddit.items.length, 0);
+  await a(`/api/reddit/${d.id}/edit`, { instruction: '短一点' }); assert.equal((await get(d.id)).body.length, 2);
+  // 编出来的数字重写一次还在就提醒；没写明卖家也提醒；写失败时保留旧稿
+  const { ai } = await import('../src/ai.js'), real = ai.reddit; let n = 0, out = { fit: 'ok', reason: 'r', tips: [], title: 'Rated 4.9', title_zh: '4.9 分', lines: [{ text: 'Great lamp', zh: '好灯' }], disclosure_line: -1, mod_message: null };
+  ai.reddit = async () => { n++; return out; }; await a(`/api/reddit/${d.id}/edit`, { instruction: 'x' }); let r = await get(d.id); assert.equal(n, 2); assert.match(r.warn, /4\.9/); assert.match(r.warn, /卖家/);
+  ai.reddit = async () => { throw new Error('boom'); }; await a(`/api/reddit/${d.id}/edit`, { instruction: 'x' }); r = await get(d.id); assert.equal(r.status, 'ready'); assert.equal(r.title, 'Rated 4.9'); assert.ok(r.error);
+  const bad = (await mk()).d.id; assert.equal((await get(bad)).status, 'failed'); ai.reddit = real; await a(`/api/reddit/${bad}/edit`, {}); assert.equal((await get(bad)).status, 'ready');
+  // 重启时写到一半的
+  run("UPDATE reddit SET status='writing' WHERE id=?", bad); assert.match((await a(`/api/reddit/${bad}/edit`, {})).d.error, /不能改/); w.recover(); assert.equal((await get(bad)).status, 'ready');
+  for (const url of ['https://evil.com/r/Camping/comments/1', 'javascript:alert(1)', 'https://www.reddit.com/r/Camping', 'https://reddit.com.evil.com/r/a/comments/1']) assert.match((await a(`/api/reddit/${d.id}/posted`, { url })).d.error, /不像/);
+  assert.equal((await a(`/api/reddit/${d.id}/posted`, { url: 'https://www.reddit.com/r/Camping/comments/1abc/x/?utm=1' })).code, 200); r = await get(d.id); assert.equal(r.url, 'https://www.reddit.com/r/Camping/comments/1abc/x/'); assert.equal((await a('/api/state')).d.reddit.week, 1);
+  assert.equal((await a(`/api/reddit/${d.id}/edit`, { instruction: 'x' })).code, 400); assert.equal((await a(`/api/reddit/${bad}/delete`, {})).code, 200); assert.equal(await get(bad), undefined);
 });
 test('删除店铺后全部数据和文件都没了', async () => {
   const f = one('SELECT file FROM media').file; assert.match((await a('/api/delete-shop', { password: 'wrong' })).d.error, /密码/); await a('/api/delete-shop', { password: 'password1' });

@@ -10,6 +10,7 @@ const CHECK = '没收到平台回应，可能已经发出。为避免重复发�
 /** 服务重启后：确定没发出去的继续，不确定的交给卖家核对 */
 export function recover() {
   run("UPDATE jobs SET status='failed', error='服务重启过，请再试一次' WHERE status='running'");
+  run("UPDATE reddit SET status=CASE WHEN body IS NULL THEN 'failed' ELSE 'ready' END, error='服务重启过，请再试一次' WHERE status='writing'");
   run("UPDATE products SET status='failed', name='没读成功', error='服务重启过，请再试一次' WHERE status='reading'");
   run("UPDATE inbox SET status='check', error=? WHERE status='sending'", CHECK);
   for (const t of all("SELECT * FROM targets WHERE status='working'")) {

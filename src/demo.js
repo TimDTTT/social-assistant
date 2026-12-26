@@ -29,6 +29,13 @@ export const ai = {
     return { lines: post.lines, tags: post.tags, changed: false, note: '演示模式不会真的改写，只支持“短一点”和“别提价格”', remember: null };
   },
   async comments(shop, { items }) { charge(shop.id); await sleep(300); return { items: items.map(c => ({ id: c.id, zh: '（演示翻译）这个还有货吗？', kind: '询问', source: '商品资料里没有库存信息，AI 不会猜', replies: [{ zh: '谢谢关注！商品页上可以看到最新库存。', text: 'Thanks for asking! You can see current stock on the product page.' }, { zh: '你好！请私信我们，我们帮你查。', text: 'Hi! Send us a message and we will check for you.' }] })) }; },
+  async reddit(shop, { product, rules, instruction }) {
+    charge(shop.id); await sleep(1800);
+    const base = { title: '', title_zh: '', lines: [], disclosure_line: -1, mod_message: null };
+    if (/no (self.?)?promo|禁止推广/i.test(rules)) return { ...base, fit: 'no', reason: '（演示）社区规则写明禁止推广。', tips: ['换一个允许卖家发帖的社区'] };
+    const ask = /mod|管理员/i.test(rules), n = product.name_local, l = lines([[`I run a small shop and we sell the ${n}, so I am not a neutral voice here.`, `我开一家小店，${n}就是我们卖的，所以我的话不算中立。`], ['Before we make the next batch, I would like to hear from people who use this kind of thing often.', '做下一批之前，想听听常用这类东西的人怎么说。'], ['What is the one thing that usually bothers you about it?', '最让你不满意的一点通常是什么？']]);
+    return { fit: ask ? 'ask' : 'ok', reason: ask ? '（演示）规则要求推广前先问管理员。' : '（演示）规则允许卖家表明身份后发帖。', tips: ['发完后留在帖子里回答问题'], title: `I sell a ${n}. What would you change about it?`, title_zh: `我卖${product.name}，你觉得哪里该改？`, lines: /短/.test(instruction) ? [l[0], l[2]] : l, disclosure_line: 0, mod_message: ask ? { text: `Hi, I run a small shop that sells the ${n}. May I post one question about it here? I will say clearly that I am the seller.`, zh: `你好，我开一家小店，卖${product.name}。可以在这里发一篇提问帖吗？我会写明自己是卖家。` } : null };
+  },
   async translate(shop, { zh }) { charge(shop.id); await sleep(500); return { text: `[demo translation] ${zh}` }; },
 };
 const sent = new Map(); let n = 0;
