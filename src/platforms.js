@@ -3,9 +3,10 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import cfg from './config.js';
+import { DAY, MIN, nextDay } from './util.js';
 import { mediaPath, mediaUrl } from './media.js';
 
-/** kind: auth 授权失效 | retry 稍后重试 | fatal 不会自己好 | net 没收到回应 | unsure 可能已发出，只能人工核对 */
+/** kind: auth 授权失效 | retry 稍后重试 | fatal 不会自己好 | net 没收到回应 | unsure 可能已发出，只能人工核对 | full 名额用完，until 之后再发 */
 export class PlatformError extends Error { constructor(kind, msg, detail = '') { super(msg); this.kind = kind; this.detail = detail; } }
 
 const graph = `https://graph.facebook.com/${cfg.graphVersion}`, ig = `https://graph.instagram.com/${cfg.graphVersion}`, tt = 'https://open.tiktokapis.com/v2';
@@ -20,7 +21,6 @@ const TTMSG = {
 };
 // YouTube 的 reason 和 X 的状态码
 const MSG = {
-  quotaExceeded: '今天 YouTube 的上传名额用完了，明天再点“重新发送”', uploadLimitExceeded: '这个 YouTube 频道今天上传太多了，明天再点“重新发送”',
   youtubeSignupRequired: '这个 Google 账号还没有 YouTube 频道，请先创建', insufficientPermissions: '账号没有给够权限，请重新连接并勾选全部权限', invalidTitle: 'YouTube 不接受这个标题，请修改',
   402: 'X 接口的余额用完了，请联系管理员充值',
 };
@@ -37,6 +37,11 @@ async function call(url, { full, method = 'GET', q, form, json, headers = {}, bo
   const er = d.error, why = er?.errors?.[0]?.reason;
   if (r.ok && (!er || er.code === 'ok')) return d;
   const code = typeof er === 'object' ? er?.code : er, msg = (er?.message || d.error_description || d.error_message || d.detail || d.errors?.[0]?.message || '').slice(0, 300), detail = `${r.status} ${code ?? ''} ${er?.error_subcode ?? why ?? ''} ${msg}`;
+  // YouTube 名额：项目的每天在美国太平洋时间零点恢复；频道自己的上限等 24 小时
+  if (u.hostname === 'www.googleapis.com' && r.status < 500) {
+    const chan = why === 'uploadLimitExceeded', all = ['quotaExceeded', 'dailyLimitExceeded'].includes(why) || (/quota exceeded/i.test(msg) && !/per minute/i.test(msg));
+    if (chan || all) throw Object.assign(new PlatformError('full', chan ? '这个 YouTube 频道今天上传太多了' : '今天 YouTube 的上传名额用完了', detail), { until: chan ? Date.now() + DAY : nextDay('America/Los_Angeles') + 5 * MIN });
+  }
   if (r.status >= 500 || er?.is_transient || code === 1 || code === 2) throw new PlatformError('net', '平台服务器暂时出错', detail);
   if (r.status === 401 || code === 190 || code === 102 || code === 'access_token_invalid' || code === 'invalid_grant') throw new PlatformError('auth', '账号授权已失效，请重新连接', detail);
   if (r.status === 429 || [4, 17, 32, 613].includes(code) || code === 'rate_limit_exceeded' || /^(user)?rateLimitExceeded$/i.test(why)) throw new PlatformError('retry', '平台限制了发布频率，稍后自动重试', detail);

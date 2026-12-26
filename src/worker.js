@@ -39,6 +39,10 @@ export async function publishOne(t) {
   } catch (e) {
     if (e.kind) console.warn('发布未完成', t.id, t.platform, e.kind, e.detail); else console.error('发布出错', t.id, e);
     if (e.kind === 'auth') { expire(a); return fail(e.message); }
+    if (e.kind === 'full') {
+      if (e.until - post.at > 7 * DAY) return fail(`${e.message}，已经等了一周，不再自动发送`);
+      return run("UPDATE targets SET status='pending', committing=0, tries=1, error=?, next_at=? WHERE id=?", e.message, e.until, t.id); // 顺延，不用卖家管
+    }
     const polling = traceable(t.platform, ref);
     if (e.kind === 'unsure' || (polling && e.kind === 'net' && Date.now() - post.at > DAY)) return run("UPDATE targets SET status='check', error=? WHERE id=?", CHECK, t.id);
     if (committing && !polling && (!e.kind || e.kind === 'net')) return run("UPDATE targets SET status='check', error=? WHERE id=?", CHECK, t.id);
@@ -47,7 +51,7 @@ export async function publishOne(t) {
   }
 }
 export async function publishDue() {
-  const due = all("SELECT * FROM targets WHERE status='pending' AND next_at<=? ORDER BY next_at LIMIT 20", Date.now());
+  const due = all("SELECT * FROM targets WHERE status='pending' AND next_at<=? ORDER BY next_at, (SELECT at FROM posts WHERE id=post_id) LIMIT 20", Date.now());
   for (let i = 0; i < due.length; i += 4) await Promise.all(due.slice(i, i + 4).map(publishOne));
 }
 

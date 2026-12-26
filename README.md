@@ -101,7 +101,7 @@ sudo docker compose cp tiktok你的文件.txt app:/data/verify/
 3. 在 Client 的 Authorized redirect URIs 里加上表格里的回调地址。
 4. 把 Client ID 和 Client secret 填进 `.env` 的 `YOUTUBE_CLIENT_ID` 和 `YOUTUBE_CLIENT_SECRET`。可以和 `GOOGLE_CLIENT_ID` 那一组相同。
 
-这个权限能管理频道，Google 审核通过前，卖家授权时会看到“未经验证”的提示，而且这个项目一共只能授权 100 个用户，名额不能重置。应用停在 Testing 状态时，授权 7 天就失效，要点 Publish app。每个项目默认每天能上传 100 个视频，所有卖家共用。
+这个权限能管理频道，Google 审核通过前，卖家授权时会看到“未经验证”的提示，而且这个项目一共只能授权 100 个用户，名额不能重置。应用停在 Testing 状态时，授权 7 天就失效，要点 Publish app。每个项目默认每天能上传 100 个视频，所有卖家共用。用完后系统会自动推迟到名额恢复（美国太平洋时间零点），按原定时间先后发出；等满一周仍发不出去才算失败。长期不够用时，向 YouTube 申请提额：https://support.google.com/youtube/contact/yt_api_form
 
 **X**：在 https://console.x.com 建应用，打开 User authentication，选 Web App，权限选 Read and write，填回调地址，再把 OAuth 2.0 的 Client ID 和 Client Secret 填进 `.env`。
 

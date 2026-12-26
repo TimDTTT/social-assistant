@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
 Object.assign(process.env, { DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'su-')), APP_URL: 'https://app.example.com', APP_SECRET: 'x'.repeat(40), INVITE_CODE: 'i', TIKTOK_CLIENT_KEY: 'k', TIKTOK_CLIENT_SECRET: 's', YOUTUBE_CLIENT_ID: 'yk', YOUTUBE_CLIENT_SECRET: 'ys', X_CLIENT_ID: 'xk', X_CLIENT_SECRET: 'xs' });
-const { slots, strayNumbers, zoned, seal, unseal } = await import('../src/util.js'); const { isPublic, checkUrl, safeFetch } = await import('../src/safefetch.js'); const { platforms } = await import('../src/platforms.js');
+const { nextDay, slots, strayNumbers, zoned, seal, unseal } = await import('../src/util.js'); const { isPublic, checkUrl, safeFetch } = await import('../src/safefetch.js'); const { platforms } = await import('../src/platforms.js');
 const { xLength, fitX } = await import('../src/xtext.js');
 const real = globalThis.fetch; let log = [];
 const mock = fn => { log = []; globalThis.fetch = async (u, o) => { u = new URL(u); const body = o.body instanceof URLSearchParams ? Object.fromEntries(o.body) : typeof o.body === 'string' && o.body ? JSON.parse(o.body) : o.body; log.push({ u, o, body }); const r = fn(u, body, o); return new Response(typeof r[1] === 'string' ? r[1] : JSON.stringify(r[1]), { status: r[0], headers: r[2] }); }; };
@@ -12,6 +12,7 @@ test('当地时间换算，含夏令时；发布日不重复', () => {
   assert.equal(new Date(zoned('America/New_York', 2026, 7, 1, 19)).toISOString(), '2026-07-01T23:00:00.000Z'); assert.equal(new Date(zoned('America/New_York', 2026, 12, 1, 19)).toISOString(), '2026-12-02T00:00:00.000Z'); assert.equal(new Date(zoned('America/New_York', 2026, 3, 8, 18)).toISOString(), '2026-03-08T22:00:00.000Z');
   const s = slots('Asia/Tokyo', 6, [], Date.UTC(2026, 11, 24)); assert.equal(s.length, 6); assert.ok(s.every((t, i) => !i || t > s[i - 1])); assert.ok(!slots('Asia/Tokyo', 6, [s[0]], Date.UTC(2026, 11, 24)).includes(s[0]));
 });
+test('太平洋时间下一个零点，跨月和夏令时都对', () => { for (const [a, b] of [['2026-12-31T20:00Z', '2027-01-01T08:00Z'], ['2027-01-01T07:59Z', '2027-01-01T08:00Z'], ['2026-07-31T12:00Z', '2026-08-01T07:00Z'], ['2026-11-01T12:00Z', '2026-11-02T08:00Z']]) assert.equal(nextDay('America/Los_Angeles', Date.parse(a)), Date.parse(b), a); });
 test('找出没有出处的数字', () => { assert.deepEqual(strayNumbers('40 hours, IPX5, $24.99, 1,000 lumens, 50% off', ['40 小时', 'IPX5', '$24.99', '1000 流明']), ['50']); });
 test('令牌加密可还原，被改动会报错', () => { const s = seal('秘密'); assert.equal(unseal(s), '秘密'); const b = Buffer.from(s, 'base64'); b[30] ^= 1; assert.throws(() => unseal(b.toString('base64'))); });
 test('抓取网址时拒绝内网', async () => {
@@ -47,7 +48,9 @@ test('YouTube：分步上传，断线后问清进度再接着传，不会重复'
   put = 'ok'; assert.deepEqual(await platforms.youtube.advance(c), { wait: 60 }); assert.equal(log.at(-1).o.headers['content-range'], 'bytes 400-999/1000'); assert.equal(log.at(-1).body.size, 600); assert.equal(log.filter(l => l.u.pathname.startsWith('/upload/')).length, 1);
   assert.deepEqual(await platforms.youtube.advance(c), { wait: 60 }); state = 'processed'; assert.equal((await platforms.youtube.advance(c)).url, 'https://www.youtube.com/shorts/VID');
   mock(() => [404, '']); await assert.rejects(platforms.youtube.advance(ctx({ media: c.media, options: c.options, ref: { up: 'https://www.googleapis.com/up', sent: 1 } })), e => e.kind === 'unsure');
-  mock(() => [403, { error: { code: 403, message: 'q', errors: [{ reason: 'quotaExceeded' }] } }]); await assert.rejects(platforms.youtube.advance(ctx({ media: c.media, options: c.options })), /名额/);
+  mock(() => [403, { error: { code: 403, message: 'q', errors: [{ reason: 'quotaExceeded' }] } }]); const full = async (s, reason, message = 'q') => { mock(() => [s, { error: { code: s, message, errors: [{ reason }] } }]); try { await platforms.youtube.advance(ctx({ media: c.media, options: c.options })); } catch (e) { return e; } };
+  const q = await full(403, 'quotaExceeded'); assert.equal(q.kind, 'full'); assert.equal(new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Los_Angeles', hour: '2-digit', minute: '2-digit' }).format(q.until), '00:05'); assert.ok(q.until > Date.now() && q.until < Date.now() + 25.2 * 36e5);
+  assert.equal((await full(429, 'rateLimitExceeded', 'Quota exceeded for quota metric, limit Uploads per day')).kind, 'full'); assert.equal((await full(429, 'rateLimitExceeded', 'Quota exceeded, limit Queries per minute')).kind, 'retry'); assert.ok((await full(400, 'uploadLimitExceeded')).until > Date.now() + 23.9 * 36e5);
   mock(() => [403, { error: { code: 403, message: 'x', errors: [{ reason: 'commentsDisabled' }] } }]); assert.deepEqual(await platforms.youtube.comments({ id: '1', token: 'T' }), []);
 });
 test('X：授权校验码对得上；图文、视频、收回复', async () => {

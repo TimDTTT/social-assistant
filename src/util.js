@@ -51,6 +51,8 @@ export function zoned(tz, y, m, d, h, min = 0) {
   for (let i = 0; i < 2; i++) { const p = parts(t, tz); t += want - Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute); }
   return t;
 }
+/** 某时区下一个零点 */
+export const nextDay = (tz, now = Date.now()) => { const p = parts(now, tz); return zoned(tz, p.year, p.month, p.day + 1, 0); };
 /** 从明天起 7 天里的 6 个发布时间，跳过已占用的日子 */
 const HOURS = [18, 19, 12, 19, 12, 18, 10]; // 周日..周六
 export function slots(tz, n, taken = [], now = Date.now()) {

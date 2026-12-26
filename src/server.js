@@ -128,7 +128,7 @@ app.get('/api/state', async q => {
   if (now - s.seen > 36e5) run('UPDATE shops SET seen=? WHERE id=?', now, id);
   const group = (rows, k) => rows.reduce((m, r) => ((m[r[k]] ??= []).push(r), m), {});
   const facts = group(all('SELECT id,product_id,zh,question,why,status FROM facts WHERE shop_id=? ORDER BY id', id), 'product_id'), media = group(all('SELECT id,product_id,kind,file,thumb,duration,width,height FROM media WHERE shop_id=? ORDER BY id', id), 'product_id');
-  const posts = all("SELECT * FROM posts WHERE shop_id=? AND (at>? OR status='draft') ORDER BY at", id, now - 30 * DAY), targets = group(all('SELECT id,post_id,platform,caption,status,error,permalink,published_at,options FROM targets WHERE shop_id=?', id), 'post_id');
+  const posts = all("SELECT * FROM posts WHERE shop_id=? AND (at>? OR status='draft') ORDER BY at", id, now - 30 * DAY), targets = group(all('SELECT id,post_id,platform,caption,status,error,next_at,permalink,published_at,options FROM targets WHERE shop_id=?', id), 'post_id');
   const pend = one('SELECT data FROM pending_pages WHERE shop_id=? AND expires>?', id, now);
   return {
     ai: publicAi(id), email: q.user.email, hasPass: !!q.user.pass, google: googleReady() ? !!q.user.google_sub : null, shop: { name: s.name, market: s.market, tz: MARKETS[s.market].tz, rules: j(s.rules), bio: `${cfg.appUrl}/s/${s.slug}`, bioReady: !!s.bio_ready }, markets: Object.entries(MARKETS).map(([k, m]) => [k, m.zh]),
@@ -213,6 +213,7 @@ app.post('/api/targets/:id/:do', async q => {
   if (q.params.do === 'retry' && ['failed', 'check'].includes(t.status)) { run("UPDATE targets SET status='pending',ref='{}',committing=0,tries=1,error=NULL,next_at=? WHERE id=?", now, t.id); return { ok: 1 }; }
   if (q.params.do === 'sent' && t.status === 'check') { run("UPDATE targets SET status='published',error=NULL,published_at=? WHERE id=?", now, t.id); return { ok: 1 }; }
   if (q.params.do === 'skip' && ['failed', 'check'].includes(t.status)) { run("UPDATE targets SET status='skipped' WHERE id=?", t.id); return { ok: 1 }; }
+  if (q.params.do === 'skip' && t.status === 'pending' && t.error && t.ref === '{}') { run("UPDATE targets SET status='skipped' WHERE id=?", t.id); return { ok: 1 }; }
   throw new UserError('这条状态已经变了，请刷新页面');
 });
 
