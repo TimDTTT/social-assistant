@@ -61,6 +61,7 @@ test('X：授权校验码对得上；图文、视频、收回复', async () => {
   mock(() => [200, { data: [{ id: '5', conversation_id: '77', author_id: '2', in_reply_to_user_id: '9', text: '@shop @b Still there? @c', created_at: '2026-12-01T00:00:00Z' }, { id: '6', conversation_id: '1', author_id: '3', text: 'hi @shop' }], includes: { users: [{ id: '2', username: 'meg' }] }, meta: { newest_id: '6' } }]);
   const m = await platforms.x.mentions({ token: 'T', ext: '9', since: null, from: Date.UTC(2026, 11, 1) }); assert.equal(m.newest, '6'); assert.equal(m.list.length, 1); assert.equal(m.list[0].text, 'Still there? @c'); assert.equal(log[0].u.searchParams.get('start_time'), '2026-12-01T00:00:00Z');
   for (const [s, b, k, re] of [[402, { title: 'CreditsDepleted' }, 'fatal', /余额/], [403, { detail: 'You are not allowed to create a Tweet with duplicate content.' }, 'fatal', /一样/], [429, {}, 'retry', /频率/]]) { mock(() => [s, b]); await assert.rejects(platforms.x.reply({ id: '1', text: 'x', token: 'T' }), e => e.kind === k && re.test(e.message)); }
+  mock(() => [200, { revoked: true }]); await platforms.x.revoke({ token: 'A', refresh: 'R' }); assert.deepEqual(log[0].body, { client_id: 'xk', token: 'R', token_type_hint: 'refresh_token' });
   mock(() => [400, { error: 'invalid_request', error_description: 'Value passed for the token was invalid.' }]); await assert.rejects(platforms.x.refresh({ refresh: 'R' }), e => e.kind === 'auth');
 });
 test('X 字数：和官方规则一致，整句取舍', () => {

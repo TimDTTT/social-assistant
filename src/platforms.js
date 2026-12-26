@@ -244,7 +244,7 @@ const x = {
     try { const t = await xtoken({ grant_type: 'refresh_token', refresh_token: refresh }); return { token: t.access_token, refresh: t.refresh_token, expires: exp(t.expires_in) }; }
     catch (e) { if (e.kind === 'fatal' && /invalid_(request|grant)/.test(e.detail)) e.kind = 'auth'; throw e; }
   },
-  revoke: ({ token, refresh }) => call(`${xa}/oauth2/revoke`, { form: { client_id: cfg.x.id, token: refresh || token }, headers: xbasic() }),
+  revoke: ({ token, refresh }) => call(`${xa}/oauth2/revoke`, { form: { client_id: cfg.x.id, token: refresh || token, token_type_hint: refresh ? 'refresh_token' : 'access_token' }, headers: xbasic() }),
   async advance({ caption, media, options: o, ref, save, commit, token }) {
     const h = bearer(token);
     if (media[0].kind === 'video') {
