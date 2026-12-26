@@ -2,14 +2,14 @@
 import fs from 'node:fs';
 import OpenAI from 'openai';
 import { z } from 'zod';
-import { PROVIDERS as NAME, mark, modelFor, openKey, requireAi } from './aikey.js';
+import { mark, modelFor, openKey, providers, requireAi } from './aikey.js';
 import cfg from './config.js';
 import { run } from './db.js';
 import { charge, today } from './usage.js';
 import { mediaPath } from './media.js';
 import { MARKETS, UserError } from './util.js';
 
-const BASE = { openai: 'https://api.openai.com/v1', deepseek: 'https://api.deepseek.com', relay: cfg.ai.relay?.url };
+const BASE = { openai: 'https://api.openai.com/v1', deepseek: 'https://api.deepseek.com', get relay() { return cfg.ai.relay?.url; } };
 const blind = new Set(); // 指定接口里看不了图片的模型，记住后只发文字
 const noPics = c => Array.isArray(c) ? [...c.filter(x => x.type !== 'image_url'), { type: 'text', text: 'The images could not be shown to you. Do not describe what is in them.' }] : c;
 /** 不强制格式的模型常在 JSON 外面包代码框或说明，取出中间那段 */
@@ -17,7 +17,7 @@ const inner = s => { const a = s.indexOf('{'), b = s.lastIndexOf('}'); return a 
 class KeyError extends UserError { constructor(status, msg) { super(msg, 400); this.mark = status; } }
 
 function explain(e, p, model) {
-  const n = NAME[p], code = String(e.code || e.type || '');
+  const n = providers()[p], code = String(e.code || e.type || '');
   if (e instanceof OpenAI.APIConnectionError) return new UserError(`连不上 ${n}，请稍后再试`, 503);
   if (!(e instanceof OpenAI.APIError)) return null;
   console.warn('AI 请求失败', p, e.status, code); // 不记录报错原文，里面可能带密钥片段

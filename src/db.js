@@ -27,12 +27,16 @@ CREATE TABLE IF NOT EXISTS inbox(id INTEGER PRIMARY KEY, shop_id INTEGER NOT NUL
 CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, shop_id INTEGER NOT NULL REFERENCES shops(id) ON DELETE CASCADE, kind TEXT NOT NULL, ref INTEGER, status TEXT NOT NULL DEFAULT 'running', error TEXT, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS reddit(id INTEGER PRIMARY KEY, shop_id INTEGER NOT NULL REFERENCES shops(id) ON DELETE CASCADE, product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE, community TEXT NOT NULL, rules TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'writing', error TEXT, fit TEXT, reason TEXT, tips TEXT, title TEXT NOT NULL DEFAULT '', title_zh TEXT NOT NULL DEFAULT '', body TEXT, mod TEXT, warn TEXT, url TEXT, posted_at INTEGER, created INTEGER NOT NULL, updated INTEGER);
 CREATE TABLE IF NOT EXISTS ai_keys(shop_id INTEGER PRIMARY KEY REFERENCES shops(id) ON DELETE CASCADE, provider TEXT NOT NULL, key TEXT NOT NULL, hint TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'ok', error TEXT, updated INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT NOT NULL, updated INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS usage(shop_id INTEGER NOT NULL REFERENCES shops(id) ON DELETE CASCADE, day TEXT NOT NULL, calls INTEGER NOT NULL DEFAULT 0, input INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(shop_id, day));
 `);
 
 // 旧版本升级：给用户表补上 Google 账号编号
 if (!db.pragma('table_info(users)').some(c => c.name === 'google_sub')) db.exec('ALTER TABLE users ADD COLUMN google_sub TEXT');
 db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_google ON users(google_sub)');
+
+// 管理员：第一个注册的人。旧版本升级时，补给最早的账号
+if (!db.pragma('table_info(users)').some(c => c.name === 'admin')) db.exec('ALTER TABLE users ADD COLUMN admin INTEGER NOT NULL DEFAULT 0; UPDATE users SET admin=1 WHERE id=(SELECT min(id) FROM users)');
 
 for (const [k, t] of [['cursor', 'TEXT'], ['polled_at', 'INTEGER']]) if (!db.pragma('table_info(accounts)').some(c => c.name === k)) db.exec(`ALTER TABLE accounts ADD COLUMN ${k} ${t}`);
 

@@ -14,6 +14,7 @@ import * as core from './core.js';
 import * as reddit from './reddit.js';
 import { googleReady, googleUrl, googleUser } from './google.js';
 import { all, one, run, tx, insert } from './db.js';
+import * as setup from './setup.js';
 import { legal, shopPage } from './pages.js';
 import { platforms, configured, NAMES } from './platforms.js';
 import { DAY, MARKETS, MIN, UserError, checkPass, hashPass, j, rid, seal, sha, unseal } from './util.js';
@@ -71,7 +72,7 @@ const ShopIn = { shop: z.string().trim().min(1).max(60), market: z.enum(Object.k
 const checkInvite = v => { if (cfg.inviteCode && sha(v.trim()) !== sha(cfg.inviteCode)) throw new UserError('邀请码不对，请向给你链接的人确认'); };
 function newUser(b, user) {
   const now = Date.now();
-  try { return tx(() => insert('users', { shop_id: insert('shops', { name: b.shop, market: b.market, slug: rid(6), rules: JSON.stringify(['不要用夸张的词，比如“全网最好”']), created: now, seen: now }), ...user, created: now })); } catch { throw new UserError('这个邮箱已经注册过了，请直接登录'); }
+  try { return tx(() => insert('users', { shop_id: insert('shops', { name: b.shop, market: b.market, slug: rid(6), rules: JSON.stringify(['不要用夸张的词，比如“全网最好”']), created: now, seen: now }), ...user, admin: one('SELECT 1 FROM users') ? 0 : 1, created: now })); } catch { throw new UserError('这个邮箱已经注册过了，请直接登录'); }
 }
 app.post('/api/signup', async (q, r) => {
   limit('up' + q.ip, 10);
@@ -132,7 +133,7 @@ app.get('/api/state', async q => {
   const posts = all("SELECT * FROM posts WHERE shop_id=? AND (at>? OR status='draft') ORDER BY at", id, now - 30 * DAY), targets = group(all('SELECT id,post_id,platform,caption,status,error,next_at,permalink,published_at,options FROM targets WHERE shop_id=?', id), 'post_id');
   const pend = one('SELECT data FROM pending_pages WHERE shop_id=? AND expires>?', id, now);
   return {
-    ai: publicAi(id), aiOffers: offers(), email: q.user.email, hasPass: !!q.user.pass, google: googleReady() ? !!q.user.google_sub : null, shop: { name: s.name, market: s.market, tz: MARKETS[s.market].tz, rules: j(s.rules), bio: `${cfg.appUrl}/s/${s.slug}`, bioReady: !!s.bio_ready }, markets: Object.entries(MARKETS).map(([k, m]) => [k, m.zh]),
+    ai: publicAi(id), aiOffers: offers(), setup: q.user.admin ? setup.summary() : null, email: q.user.email, hasPass: !!q.user.pass, google: googleReady() ? !!q.user.google_sub : null, shop: { name: s.name, market: s.market, tz: MARKETS[s.market].tz, rules: j(s.rules), bio: `${cfg.appUrl}/s/${s.slug}`, bioReady: !!s.bio_ready }, markets: Object.entries(MARKETS).map(([k, m]) => [k, m.zh]),
     platforms: Object.keys(NAMES).map(p => { const a = core.account(id, p); return { id: p, name: NAMES[p], ready: configured(p), account: a ? a.name : null, status: a?.status || null }; }),
     pickPage: pend ? JSON.parse(unseal(pend.data)).map(p => ({ id: p.ext_id, name: p.name })) : null,
     products: all('SELECT id,name,price,link,status,error FROM products WHERE shop_id=? ORDER BY id DESC', id).map(p => ({ ...p, facts: facts[p.id] || [], media: media[p.id] || [] })),
@@ -256,12 +257,31 @@ app.post('/api/ai/check', async q => {
 });
 app.post('/api/ai/remove', async q => { dropKey(q.shop); return { ok: 1 }; });
 
+/* ---------- 管理员：在网页上开通平台 ---------- */
+const boss = q => { if (!q.user.admin) throw new UserError('只有管理员能改这里', 403); limit('set' + q.user.id, 60); };
+const Txt = n => z.string().trim().max(n).default('');
+app.post('/api/setup/info', async q => { boss(q); return setup.saveInfo(parse(z.object({ company: z.string().trim().min(1).max(60), contact: z.union([z.literal(''), Email]) }), q.body)); });
+app.post('/api/setup/relay', async q => {
+  boss(q); const b = parse(z.object({ url: Txt(300), name: Txt(30), page: Txt(300), models: z.array(z.object({ name: Txt(20), id: Txt(100) })).max(5), only: z.boolean().default(false) }), q.body), ms = b.models.filter(m => m.id);
+  if (!b.url || !b.name || !ms.length) throw new UserError('地址、名字和至少一个模型都要填'); if (ms.some(m => /[,=]/.test(m.name + m.id))) throw new UserError('模型里不能有逗号和等号');
+  if (b.page && !/^https:\/\//.test(b.page)) throw new UserError('充值网页要以 https:// 开头');
+  return setup.saveRelay({ AI_RELAY_URL: b.url, AI_RELAY_NAME: b.name, AI_RELAY_KEY_PAGE: b.page, AI_RELAY_MODELS: ms.map(m => `${m.name || m.id}=${m.id}`).join(','), AI_RELAY_ONLY: b.only ? '1' : '' });
+});
+// TikTok 要求在网站上放一个验证文件，两种位置都放好，管理员不用区分
+app.post('/api/setup/tiktok-file', async q => {
+  boss(q); const f = await q.file(), buf = f && await f.toBuffer();
+  if (!f || !/^tiktok[A-Za-z0-9_-]{1,100}\.txt$/.test(f.filename) || buf.length > 2000 || !/^[\x20-\x7e\r\n]+$/.test(buf.toString('latin1'))) throw new UserError('请选择从 TikTok 下载的那个 txt 文件，不要改名');
+  for (const d of ['verify', 'media']) fs.writeFileSync(path.join(cfg.dataDir, d, f.filename), buf); return { ok: 1 };
+});
+app.post('/api/setup/:k', async q => { boss(q); const k = parse(z.enum(setup.APPS), q.params.k); return setup.saveApp(k, parse(z.object({ id: Txt(300), secret: Txt(300), same: z.boolean().default(false) }), q.body)); });
+app.post('/api/setup/:k/clear', async q => { boss(q); setup.clear(parse(z.enum([...setup.APPS, 'relay']), q.params.k)); return { ok: 1 }; });
+
 /* ---------- 连接账号 ---------- */
 app.get('/api/tiktok/creator', async q => { const a = core.account(q.shop, 'tiktok'); if (!a || a.status !== 'ok') throw new UserError('TikTok 还没连接好'); try { return await platforms.tiktok.creator(await core.creds(a)); } catch (e) { if (e.kind === 'auth') core.expire(a); throw e; } });
 const back = (r, k, v) => r.redirect(`/?${k}=${encodeURIComponent(v)}#prefs`);
 app.get('/auth/:p', async (q, r) => {
   const p = q.params.p; if (!NAMES[p]) throw new UserError('没有这个平台', 404);
-  if (!configured(p)) return back(r, 'fail', `${NAMES[p]} 还没开通，请联系管理员`);
+  if (!configured(p)) return back(r, 'fail', `${NAMES[p]} 还没开放，请稍后再来`);
   const state = rid(24); insert('oauth_states', { state, shop_id: q.shop, session: q.sid, platform: p, expires: Date.now() + 10 * MIN });
   return r.redirect(platforms[p].authUrl(state));
 });

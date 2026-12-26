@@ -19,9 +19,9 @@ function secret() {
   return fs.readFileSync(f, 'utf8');
 }
 
-/** 运营者自己的 AI 接口（OpenAI 格式）。地址只能由服务器上的 .env 指定，卖家改不了 */
-function relay() {
-  if (!e.AI_RELAY_URL) return null;
+/** 运营者自己的 AI 接口（OpenAI 格式）。地址由 .env 或管理员在网页上指定，卖家改不了 */
+const relay = () => e.AI_RELAY_URL ? makeRelay(e) : null;
+export function makeRelay(e) {
   let u; try { u = new URL(e.AI_RELAY_URL.trim()); } catch { throw new Error('AI_RELAY_URL 格式不对，例如 https://api.example.com/v1'); }
   if (u.protocol !== 'https:' && !(u.protocol === 'http:' && (!u.hostname.includes('.') || u.hostname === '127.0.0.1'))) throw new Error('AI_RELAY_URL 必须是 https:// 开头，否则密钥会明文传输');
   const models = (e.AI_RELAY_MODELS || '').split(',').map(s => s.trim()).filter(Boolean).map(s => { const i = s.indexOf('='); return i < 0 ? { id: s, name: s } : { id: s.slice(i + 1).trim(), name: s.slice(0, i).trim() }; });

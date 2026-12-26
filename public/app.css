@@ -76,3 +76,6 @@ video{max-width:100%}.empty{display:grid;gap:12px;justify-items:start}
 @media(min-width:861px){.rb{align-items:start}.rb>.st:first-child{position:sticky;top:16px}}
 .ol{margin:0;padding-left:22px;line-height:1.9}
 .gg{gap:12px;background:var(--card);color:var(--ink);border:1px solid var(--line);min-height:50px}.or{display:flex;align-items:center;gap:12px;color:var(--mute);font-size:14px}.or:before,.or:after{content:"";flex:1;height:1px;background:var(--line)}
+/* 开通向导 */
+.cpy{display:flex;align-items:center;gap:12px;justify-content:space-between;background:var(--soft);border-radius:12px;padding:10px 10px 10px 14px}.cpy b{font-weight:500;font-size:15px;overflow-wrap:anywhere;line-height:1.4}.cpy .alt{background:var(--card)}
+.seg.wz{max-width:none;margin:0;flex:none}.wzb .go{flex:1}.two{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:12px}

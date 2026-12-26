@@ -10,7 +10,8 @@
     "start": "node src/server.js",
     "demo": "DEMO=1 node src/server.js",
     "test": "node --test test/*.test.js",
-    "reset-password": "node src/cli.js reset-password"
+    "reset-password": "node src/cli.js reset-password",
+    "make-admin": "node src/cli.js make-admin"
   },
   "dependencies": {
     "@fastify/cookie": "^11.1.6",
