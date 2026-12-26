@@ -36,6 +36,9 @@ db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_google ON users(google_sub)');
 
 for (const [k, t] of [['cursor', 'TEXT'], ['polled_at', 'INTEGER']]) if (!db.pragma('table_info(accounts)').some(c => c.name === k)) db.exec(`ALTER TABLE accounts ADD COLUMN ${k} ${t}`);
 
+// 各平台单独写的版本：{ 平台: { title, title_zh, lines, tags } }；没有的平台用 lines 这份通用版
+if (!db.pragma('table_info(posts)').some(c => c.name === 'versions')) db.exec("ALTER TABLE posts ADD COLUMN versions TEXT NOT NULL DEFAULT '{}'");
+
 const cache = new Map();
 const st = sql => { let s = cache.get(sql); if (!s) cache.set(sql, s = db.prepare(sql)); return s; };
 export const one = (sql, ...a) => st(sql).get(...a);

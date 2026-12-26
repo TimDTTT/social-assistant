@@ -97,32 +97,73 @@ async function write(shop, products, count) {
 const tidyTags = t => t.map(x => x.replace(/[#\s]/g, '')).filter(Boolean).slice(0, 5);
 export const sourcesOf = p => [p.name, p.name_local, p.price, ...known(p)];
 const warnOf = stray => stray.length ? `“${stray.join('、')}”在商品资料里找不到依据，请核对` : null;
-const row = p => ({ product_id: p.product_id, topic: p.topic, title: p.title.slice(0, 40), why: p.why.slice(0, 120), lines: JSON.stringify(p.lines), tags: JSON.stringify(p.tags), media: JSON.stringify(p.media_ids), warn: warnOf(p.stray) });
+const row = p => ({ product_id: p.product_id, topic: p.topic, title: p.title.slice(0, 40), why: p.why.slice(0, 120), lines: JSON.stringify(p.lines), tags: JSON.stringify(p.tags), media: JSON.stringify(p.media_ids), versions: JSON.stringify(p.versions || {}) });
+
+/* 按平台分别写。只写已连接的平台，省 AI 费用 */
+const wants = (shopId, ms) => all('SELECT platform FROM accounts WHERE shop_id=?', shopId).map(a => a.platform).filter(k => k !== 'youtube' || isShort(ms));
+const tidy = v => ({ title: v.title.replace(/[<>]/g, '').trim().slice(0, 100), title_zh: v.title_zh.slice(0, 100), lines: v.lines.filter(l => l.text.trim()).slice(0, 6), tags: tidyTags(v.tags) });
+const strayIn = (v, prod) => strayNumbers([v.title || '', ...v.lines.map(l => l.text)].join('\n'), sourcesOf(prod));
+/** 只检查真正会发出去的文字：有平台版本的看版本，没有的看通用版 */
+const warnFor = (p, versions, prod, need) => warnOf([...new Set([...Object.values(versions), ...(need.length && need.every(k => versions[k]) ? [] : [{ lines: p.lines }])].flatMap(v => strayIn(v, prod)))]);
+async function adaptAll(shop, items) {
+  const out = new Map(items.map(i => [i.key, {}])), todo = items.filter(i => i.platforms.length), groups = [];
+  for (let i = 0; i < todo.length; i += 2) groups.push(todo.slice(i, i + 2));
+  const res = await Promise.allSettled(groups.map(async g => {
+    const input = { products: [...new Map(g.map(i => [i.prod.id, asBrief(i.prod)])).values()], posts: g.map(({ key, prod, platforms, format, topic, lines, tags }) => ({ key, product_id: prod.id, platforms, format, topic, lines: lines.map(l => l.text), tags })) };
+    const issues = (v, k, prod) => [...strayIn(v, prod).map(n => `number ${n} has no source`), ...(k === 'x' && xLength(v.lines.map(l => l.text).join('\n')) > X_MAX ? ['x version is too long'] : [])];
+    const take = r => { const bad = []; for (const i of g) for (const raw of r.posts.find(p => p.key === i.key)?.versions || []) {
+      const k = raw.platform, v = tidy(raw), had = out.get(i.key)[k]; if (!i.platforms.includes(k) || !v.lines.length) continue;
+      const now = issues(v, k, i.prod); if (!had || now.length < issues(had, k, i.prod).length) out.get(i.key)[k] = v; bad.push(...now);
+    } return bad; };
+    const bad = take(await ai.adapt(shop, input)); if (bad.length) take(await ai.adapt(shop, { ...input, fix: [...new Set(bad)].join('; ') }));
+  }));
+  const err = res.find(r => r.status === 'rejected')?.reason; if (err) console.warn('按平台写没完成', err instanceof UserError ? err.message : err);
+  return { out, err };
+}
+const formatOf = ms => ms[0]?.kind === 'video' ? (isShort(ms) ? 'vertical video' : 'video') : 'photos';
+/** 刚写好的内容补上各平台版本。这一步失败不影响内容本身，卖家可以在确认页再点一次 */
+async function dress(shop, posts) {
+  const items = posts.map((p, key) => { const ms = p.media_ids.map(i => own('media', shop.id, i)); return { key, prod: own('products', shop.id, p.product_id), platforms: wants(shop.id, ms), format: formatOf(ms), topic: p.topic, lines: p.lines, tags: p.tags }; });
+  const { out } = await adaptAll(shop, items);
+  return posts.map((p, i) => ({ ...p, versions: out.get(i), warn: warnFor(p, out.get(i), items[i].prod, items[i].platforms) }));
+}
+export async function adaptPost(shopId, id) {
+  const p = draft(shopId, id), shop = shopOf(shopId), prod = own('products', shopId, p.product_id), ms = j(p.media).map(i => own('media', shopId, i)), old = j(p.versions), need = wants(shopId, ms), platforms = need.filter(k => !old[k]);
+  if (!platforms.length) return;
+  const { out, err } = await adaptAll(shop, [{ key: 0, prod, platforms, format: formatOf(ms), topic: p.topic, lines: j(p.lines), tags: j(p.tags) }]), got = out.get(0);
+  if (!Object.keys(got).length) throw err || new UserError('AI 这次没写好，请再试一次', 503);
+  const versions = { ...old, ...got };
+  if (!run("UPDATE posts SET versions=?,warn=?,rev=rev+1 WHERE id=? AND rev=? AND status='draft'", JSON.stringify(versions), warnFor({ lines: j(p.lines) }, versions, prod, need), id, p.rev).changes) throw new UserError('这条内容刚刚变了，请刷新再试');
+}
 
 export async function plan(shopId) {
   const shop = shopOf(shopId), products = usable(shopId);
   if (!products.length) throw new UserError('先添加一个商品，确认卖点，并至少放一张图');
   const taken = all("SELECT at FROM posts WHERE shop_id=? AND status IN('draft','approved') AND at>?", shopId, Date.now()).map(p => p.at);
   const need = 6 - taken.length; if (need <= 0) throw new UserError('接下来一周已经排满了');
-  const posts = await write(shop, products.slice(0, 8), need), at = slots(MARKETS[shop.market].tz, posts.length, taken);
-  tx(() => posts.forEach((p, i) => insert('posts', { shop_id: shopId, ...row(p), at: at[i], created: Date.now() })));
+  const posts = await dress(shop, await write(shop, products.slice(0, 8), need)), at = slots(MARKETS[shop.market].tz, posts.length, taken);
+  tx(() => posts.forEach((p, i) => insert('posts', { shop_id: shopId, ...row(p), warn: p.warn, at: at[i], created: Date.now() })));
 }
 const draft = (shopId, id) => { const p = own('posts', shopId, id); if (p.status !== 'draft') throw new UserError('这条已经确认过了，先撤回再改'); return p; };
 export async function swapPost(shopId, id) {
-  const p = draft(shopId, id), [n] = await write(shopOf(shopId), [own('products', shopId, p.product_id)], 1);
-  const r = { ...row(n), id, rev: p.rev };
-  if (!run("UPDATE posts SET topic=?,title=?,why=?,lines=?,tags=?,media=?,warn=?,rev=rev+1 WHERE id=? AND rev=? AND status='draft'", r.topic, r.title, r.why, r.lines, r.tags, r.media, r.warn, id, p.rev).changes) throw new UserError('这条内容刚刚变了，请刷新再试');
+  const p = draft(shopId, id), shop = shopOf(shopId), [n] = await dress(shop, await write(shop, [own('products', shopId, p.product_id)], 1)), r = row(n);
+  if (!run("UPDATE posts SET topic=?,title=?,why=?,lines=?,tags=?,media=?,versions=?,warn=?,rev=rev+1 WHERE id=? AND rev=? AND status='draft'", r.topic, r.title, r.why, r.lines, r.tags, r.media, r.versions, n.warn, id, p.rev).changes) throw new UserError('这条内容刚刚变了，请刷新再试');
 }
-export async function editPost(shopId, id, instruction) {
-  const p = draft(shopId, id), prod = own('products', shopId, p.product_id), shop = shopOf(shopId);
-  const r = await ai.edit(shop, { post: { title: p.title, lines: j(p.lines), tags: j(p.tags) }, product: asBrief(prod), instruction });
-  if (r.changed && r.lines.length) {
-    const lines = r.lines.slice(0, 6), stray = strayNumbers(lines.map(l => l.text).join('\n'), sourcesOf(prod));
-    if (!run("UPDATE posts SET lines=?,tags=?,warn=?,rev=rev+1 WHERE id=? AND rev=? AND status='draft'", JSON.stringify(lines), JSON.stringify(tidyTags(r.tags)), warnOf(stray), id, p.rev).changes) throw new UserError('这条内容刚刚变了，请刷新再试');
+/** platform 为空时改所有平台，否则只改那一个 */
+export async function editPost(shopId, id, instruction, platform) {
+  const p = draft(shopId, id), prod = own('products', shopId, p.product_id), shop = shopOf(shopId), versions = j(p.versions), main = { title: '', title_zh: '', lines: j(p.lines), tags: j(p.tags) };
+  const give = platform ? { [platform]: versions[platform] || main } : { main, ...versions };
+  const r = await ai.edit(shop, { post: { title: p.title, versions: Object.entries(give).map(([platform, v]) => ({ platform, ...v })) }, product: asBrief(prod), instruction });
+  const got = r.versions.map(v => [v.platform, tidy(v)]).filter(([k, v]) => give[k] && v.lines.length), changed = r.changed && got.length > 0;
+  if (changed) {
+    const { main: m = main, ...rest } = Object.fromEntries(got), next = { ...versions, ...rest };
+    if (next.youtube && !next.youtube.title) next.youtube.title = versions.youtube?.title || '';
+    const ms = j(p.media).map(i => own('media', shopId, i));
+    if (!run("UPDATE posts SET lines=?,tags=?,versions=?,warn=?,rev=rev+1 WHERE id=? AND rev=? AND status='draft'", JSON.stringify(m.lines), JSON.stringify(m.tags), JSON.stringify(next), warnFor(m, next, prod, wants(shopId, ms)), id, p.rev).changes) throw new UserError('这条内容刚刚变了，请刷新再试');
   }
   let remembered = null;
   if (r.remember) { const rules = j(shop.rules); if (!rules.includes(r.remember) && rules.length < 20) { rules.push(remembered = r.remember.slice(0, 80)); run('UPDATE shops SET rules=? WHERE id=?', JSON.stringify(rules), shopId); } }
-  return { changed: r.changed, note: r.note, remembered };
+  return { changed, note: r.note, remembered };
 }
 /** 图片可以由卖家自己挑，不经过 AI */
 export function setMedia(shopId, id, ids) {
@@ -139,14 +180,14 @@ export function setTime(shopId, id, at) {
 /* ---------- 文案：每个平台的最终版本 ---------- */
 const BIO = { DE: 'Link in der Bio.', FR: 'Lien en bio.', ES: 'Enlace en la bio.', IT: 'Link in bio.', JP: 'リンクはプロフィールから。' };
 export function caption(shop, post, platform, link) {
-  const lines = j(post.lines).map(l => l.text), body = lines.join('\n'), tags = j(post.tags).map(t => '#' + t), bio = shop.bio_ready ? BIO[shop.market] || 'Link in bio.' : '';
+  const v = j(post.versions)[platform], lines = (v?.lines || j(post.lines)).map(l => l.text), body = lines.join('\n'), tags = (v?.tags || j(post.tags)).map(t => '#' + t), bio = shop.bio_ready ? BIO[shop.market] || 'Link in bio.' : '';
   if (platform === 'x') return fitX(lines, [{ text: cfg.x.links ? link : '', must: !!(cfg.x.links && link) }, { text: cfg.x.links && link ? '' : bio }, { text: tags.slice(0, 2).join(' ') }]).text;
   if (platform === 'youtube') return [body, bio, tags.join(' ')].filter(Boolean).join('\n\n').replace(/[<>]/g, '').slice(0, 1600);
   const tail = platform === 'facebook' ? [link, tags.slice(0, 2).join(' ')] : [bio, tags.join(' ')];
   return [body, ...tail].filter(Boolean).join('\n\n').slice(0, 2200);
 }
 /** 280 字放不下时，后面有几句不会出现在 X 上 */
-export const xCut = (post, link) => fitX(j(post.lines).map(l => l.text), cfg.x.links && link ? [{ text: 'https://x.co', must: true }] : []).cut;
+export const xCut = (post, link) => fitX((j(post.versions).x?.lines || j(post.lines)).map(l => l.text), cfg.x.links && link ? [{ text: 'https://x.co', must: true }] : []).cut;
 /** 竖屏或方形视频才会成为 Shorts */
 export const isShort = ms => ms[0]?.kind === 'video' && ms[0].width <= ms[0].height;
 export const trackUrl = code => `${cfg.appUrl}/r/${code}`;

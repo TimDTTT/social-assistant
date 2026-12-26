@@ -89,8 +89,8 @@ test('YouTube 只收竖屏视频；X 放不下的整句去掉；YouTube 数据�
   const vid = (w, h) => Number(run("INSERT INTO media(shop_id,product_id,kind,file,thumb,width,height,duration,created) VALUES((SELECT shop_id FROM products WHERE id=?),?,'video','v.mp4','v.jpg',?,?,9,1)", pid, pid, w, h).lastInsertRowid);
   await a(`/api/posts/${x.id}/media`, { ids: [vid(1920, 1080)] }); assert.match((await go({ youtube: yt })).d.error, /竖屏/);
   await a(`/api/posts/${x.id}/media`, { ids: [vid(1080, 1920)] }); assert.match((await go({ youtube: { ...yt, title: ' ' } })).d.error, /标题/); assert.match((await go({ youtube: { ...yt, privacy: '' } })).d.error, /谁能看到/);
-  run('UPDATE posts SET lines=? WHERE id=?', JSON.stringify([{ text: 'a'.repeat(300), zh: '长' }]), x.id); assert.match((await go({ youtube: yt })).d.error, /X 来说太长/);
-  run('UPDATE posts SET lines=? WHERE id=?', JSON.stringify([{ text: 'a'.repeat(200), zh: '一' }, { text: 'b'.repeat(200), zh: '二' }]), x.id); assert.equal((await a('/api/state')).d.posts.find(p => p.id === x.id).xCut, 1);
+  run("UPDATE posts SET versions='{}', lines=? WHERE id=?", JSON.stringify([{ text: 'a'.repeat(300), zh: '长' }]), x.id); assert.match((await go({ youtube: yt })).d.error, /X 来说太长/);
+  run("UPDATE posts SET versions='{}', lines=? WHERE id=?", JSON.stringify([{ text: 'a'.repeat(200), zh: '一' }, { text: 'b'.repeat(200), zh: '二' }]), x.id); assert.equal((await a('/api/state')).d.posts.find(p => p.id === x.id).xCut, 1);
   assert.equal((await go({ youtube: yt, disclose: { ai: true } })).code, 200); const t = Object.fromEntries(all('SELECT * FROM targets WHERE post_id=?', x.id).map(t => [t.platform, t]));
   assert.doesNotMatch(t.x.caption, /bb|http/); assert.deepEqual(JSON.parse(t.youtube.options), { title: 'My blamp', privacy: 'public', kids: false, ai: true, paid: false }); assert.equal(t.youtube.caption, 'Desc'); assert.equal(JSON.parse(t.x.options).ai, true);
   // 名额用完：自动顺延，不算失败；到点后照常发出，只发一次
@@ -105,6 +105,30 @@ test('YouTube 只收竖屏视频；X 放不下的整句去掉；YouTube 数据�
   const res = (await a('/api/results')).d, top = res.top.find(r => r.id === x.id), tx = one("SELECT * FROM targets WHERE post_id=? AND platform='x'", x.id); assert.equal(res.youtube.length, 1); assert.equal(top.engagement, tx.likes + tx.comments + tx.shares);
   await a('/api/accounts/youtube/disconnect', {}); assert.deepEqual(mine(), ['x']); assert.equal((await a('/api/results')).d.youtube.length, 0);
   run("UPDATE targets SET metrics_at=? WHERE post_id=?", Date.now() - 40 * 864e5, x.id); w.dropStale(); assert.ok(one("SELECT views v FROM targets WHERE post_id=? AND platform='x'", x.id).v != null);
+});
+test('按平台分别写：各发各的版本；单独改一版不动别的；没写成就用通用版，可以补写', async () => {
+  const { ai } = await import('../src/ai.js'), real = { adapt: ai.adapt, edit: ai.edit }, get = async id => (await a('/api/state')).d.posts.find(p => p.id === id);
+  run("DELETE FROM posts WHERE status='draft'"); run("UPDATE posts SET at=at-9*864e5"); await connect(a, 'youtube');
+  ai.adapt = async () => { throw new Error('boom'); }; await a('/api/plan', {}); let s = await idle(a), d = s.posts.filter(p => p.status === 'draft'); assert.equal(d.length, 6); assert.deepEqual(d[0].versions, {}); assert.ok(d[0].captions.facebook.startsWith(d[0].lines[0].text));
+  await a(`/api/posts/${d[0].id}/media`, { ids: [s.products[0].media.find(m => m.kind === 'image').id] });
+  assert.equal((await a(`/api/posts/${d[0].id}/adapt`, {})).code, 500); ai.adapt = real.adapt;
+  assert.equal((await b(`/api/posts/${d[0].id}/adapt`, {})).code, 404); assert.equal((await a(`/api/posts/${d[0].id}/adapt`, {})).code, 200);
+  let x = await get(d[0].id); assert.deepEqual(Object.keys(x.versions).sort(), ['facebook', 'instagram', 'tiktok', 'x']); assert.equal(x.rev, 3); // 图片不写 YouTube
+  assert.equal(new Set(['facebook', 'instagram', 'tiktok', 'x'].map(k => x.captions[k].split('\n')[0])).size, 4);
+  const before = x.versions; await a(`/api/posts/${x.id}/edit`, { instruction: '短一点', platform: 'instagram' }); x = await get(x.id);
+  assert.equal(x.versions.instagram.lines.length, 1); assert.deepEqual(x.versions.facebook, before.facebook); assert.ok(x.lines.length > 1);
+  await a(`/api/posts/${x.id}/edit`, { instruction: '短一点' }); x = await get(x.id); assert.ok(Object.values(x.versions).every(v => v.lines.length === 1)); assert.equal(x.lines.length, 1);
+  assert.equal((await a(`/api/posts/${x.id}/edit`, { instruction: '短', platform: 'main' })).code, 400);
+  // 编的数字、超长的 X：重写一次，取更好的那次；还有问题就提醒
+  let n = 0; const v = (t, k) => ({ platform: k, title: '', title_zh: '', lines: [{ text: t, zh: '中' }], tags: [] }); run("UPDATE posts SET versions='{}' WHERE id=?", x.id);
+  ai.adapt = async (shop, { posts, fix }) => { n++; if (n === 2) assert.match(fix, /77/); return { posts: posts.map(p => ({ key: p.key, versions: [v(n === 1 ? 'Lasts 77 days' : 'Fine', 'facebook'), v(n === 1 ? 'a'.repeat(300) : 'Short', 'x'), v('Rated 88', 'tiktok'), v('no', 'youtube')] })) }; };
+  await a(`/api/posts/${x.id}/adapt`, {}); x = await get(x.id); assert.equal(n, 2); assert.equal(x.versions.facebook.lines[0].text, 'Fine'); assert.equal(x.versions.x.lines[0].text, 'Short'); assert.match(x.warn, /88/); assert.doesNotMatch(x.warn, /77/); assert.equal(x.versions.youtube, undefined); assert.equal(x.versions.instagram, undefined); ai.adapt = real.adapt;
+  // 只在某个平台版本里出现的旧价格也会提醒
+  run('UPDATE posts SET lines=?, versions=? WHERE id=?', JSON.stringify([{ text: 'Hi', zh: '嗨' }]), JSON.stringify({ facebook: { title: '', title_zh: '', lines: [{ text: 'Only $24.99', zh: '价' }], tags: [] } }), x.id);
+  const price = s.products[0].price; run("UPDATE products SET price='$24.99' WHERE id=?", s.products[0].id); await a('/api/products/' + s.products[0].id, { price: '$26' }); assert.match((await get(x.id)).warn, /旧价格/); await a('/api/products/' + s.products[0].id, { price });
+  // 确认后发出去的就是各自的版本
+  await a(`/api/posts/${x.id}/swap`, {}); x = await get(x.id); assert.equal((await a(`/api/posts/${x.id}/approve`, { rev: x.rev, platforms: ['facebook', 'x'] })).code, 200);
+  for (const t of all('SELECT * FROM targets WHERE post_id=?', x.id)) assert.ok(t.caption.startsWith(x.versions[t.platform].lines[0].text));
 });
 test('Reddit 助手：先看规则再写，写明是卖家，编的数字会提醒，别人碰不到', async () => {
   const pid = (await a('/api/state')).d.products.find(p => p.facts.some(f => f.status === 'ok')).id, mk = (x = {}, s = a) => s('/api/reddit', { product_id: pid, community: 'r/Camping', rules: 'Be kind. Sellers must disclose.', ...x }), get = async id => (await idle(a)).reddit.items.find(d => d.id === id);

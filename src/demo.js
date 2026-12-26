@@ -22,11 +22,22 @@ export const ai = {
     const topics = Object.keys(T);
     return { posts: Array.from({ length: count }, (_, i) => { const p = products[i % products.length], m = media.filter(x => x.product_id === p.id), topic = topics[i % 5], pick = m[Math.floor(i / products.length) % m.length]; return { product_id: p.id, media_ids: [pick.id], topic, title: `${topic}：${p.name}`.slice(0, 16), why: WHY[topic], lines: lines(T[topic](p.name_local).map(([a, b]) => [a, b.replaceAll(p.name_local, p.name)]).concat(p.price && i % 2 === 0 ? [[p.price, `售价 ${p.price}`]] : [])), tags: ['smallbusiness', 'shopsmall', 'newfinds'] }; }) };
   },
+  async adapt(shop, { posts, products }) {
+    charge(shop.id); await sleep(1500);
+    const V = {
+      facebook: (n, l) => [['If you are looking for something simple, take a look at this one.', '如果你想找个简单好用的，可以看看这款。'], ...l, ['Would you use it at home or outdoors?', '你会在家用，还是带出门用？']],
+      instagram: n => [[`A closer look at the ${n}.`, `凑近看看${n}。`], ['Simple shape. Easy to live with.', '简单的样子，放哪都合适。']],
+      tiktok: n => [[`ok so this is the ${n} and yes it is that simple`, `这就是${n}，对，就这么简单`]],
+      youtube: n => [[`${n}, shown up close in under a minute.`, `一分钟内看清${n}。`], ['See how it looks and where it fits.', '看看它的样子，和适合放在哪里。']],
+      x: n => [[`Most gear tries to do too much. The ${n} does not.`, `很多东西想做的太多，${n}不是。`]],
+    };
+    return { posts: posts.map(p => { const n = products.find(x => x.id === p.product_id).name_local; return { key: p.key, versions: p.platforms.map(k => ({ platform: k, title: k === 'youtube' ? `${n} up close` : '', title_zh: k === 'youtube' ? `近看${n}` : '', lines: lines(V[k](n, p.lines.filter(t => /[$€£¥]/.test(t)).map(t => [t, `售价 ${t}`]))), tags: p.tags.slice(0, { facebook: 2, x: 1 }[k] || 3) })) }; }) };
+  },
   async edit(shop, { post, instruction }) {
-    charge(shop.id); await sleep(900);
-    if (/短/.test(instruction)) return { lines: post.lines.slice(0, 1), tags: post.tags, changed: post.lines.length > 1, note: '', remember: null };
-    if (/价格/.test(instruction)) return { lines: post.lines.filter(l => !/[$€£¥]/.test(l.text)), tags: post.tags, changed: true, note: '', remember: '不要在内容里提价格' };
-    return { lines: post.lines, tags: post.tags, changed: false, note: '演示模式不会真的改写，只支持“短一点”和“别提价格”', remember: null };
+    charge(shop.id); await sleep(900); const map = f => post.versions.map(v => ({ ...v, lines: f(v.lines) }));
+    if (/短/.test(instruction)) return { versions: map(l => l.slice(0, 1)), changed: post.versions.some(v => v.lines.length > 1), note: '', remember: null };
+    if (/价格/.test(instruction)) return { versions: map(l => l.filter(x => !/[$€£¥]/.test(x.text))), changed: true, note: '', remember: '不要在内容里提价格' };
+    return { versions: post.versions, changed: false, note: '演示模式不会真的改写，只支持“短一点”和“别提价格”', remember: null };
   },
   async comments(shop, { items }) { charge(shop.id); await sleep(300); return { items: items.map(c => ({ id: c.id, zh: '（演示翻译）这个还有货吗？', kind: '询问', source: '商品资料里没有库存信息，AI 不会猜', replies: [{ zh: '谢谢关注！商品页上可以看到最新库存。', text: 'Thanks for asking! You can see current stock on the product page.' }, { zh: '你好！请私信我们，我们帮你查。', text: 'Hi! Send us a message and we will check for you.' }] })) }; },
   async reddit(shop, { product, rules, instruction }) {

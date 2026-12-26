@@ -136,7 +136,7 @@ app.get('/api/state', async q => {
     platforms: Object.keys(NAMES).map(p => { const a = core.account(id, p); return { id: p, name: NAMES[p], ready: configured(p), account: a ? a.name : null, status: a?.status || null }; }),
     pickPage: pend ? JSON.parse(unseal(pend.data)).map(p => ({ id: p.ext_id, name: p.name })) : null,
     products: all('SELECT id,name,price,link,status,error FROM products WHERE shop_id=? ORDER BY id DESC', id).map(p => ({ ...p, facts: facts[p.id] || [], media: media[p.id] || [] })),
-    posts: posts.map(p => { const link = one('SELECT link FROM products WHERE id=?', p.product_id).link; return { ...p, lines: j(p.lines), tags: j(p.tags), media: j(p.media), targets: targets[p.id] || [], xCut: p.status === 'draft' ? core.xCut(p, link) : 0, captions: p.status === 'draft' ? Object.fromEntries(Object.keys(NAMES).map(k => [k, core.caption(s, p, k, !link ? '' : k === 'x' ? `${cfg.appUrl}/r/…` : '（自动加上可统计点击的商品链接）')])) : null }; }),
+    posts: posts.map(p => { const link = one('SELECT link FROM products WHERE id=?', p.product_id).link; return { ...p, lines: j(p.lines), versions: j(p.versions), tags: j(p.tags), media: j(p.media), targets: targets[p.id] || [], xCut: p.status === 'draft' ? core.xCut(p, link) : 0, captions: p.status === 'draft' ? Object.fromEntries(Object.keys(NAMES).map(k => [k, core.caption(s, p, k, !link ? '' : k === 'x' ? `${cfg.appUrl}/r/…` : '（自动加上可统计点击的商品链接）')])) : null }; }),
     inbox: all("SELECT i.id,i.author,i.text,i.zh,i.kind,i.source,i.replies,i.status,i.reply,i.error,i.at,t.platform,t.permalink,p.title FROM inbox i JOIN targets t ON t.id=i.target_id JOIN posts p ON p.id=t.post_id WHERE i.shop_id=? AND (i.status IN('new','check') OR i.at>?) ORDER BY i.at DESC LIMIT 100", id, now - 7 * DAY).map(c => ({ ...c, replies: c.replies ? j(c.replies) : [] })),
     reddit: reddit.list(id),
     jobs: all("SELECT id,kind,ref,status,error FROM jobs WHERE shop_id=? AND (status='running' OR created>?) ORDER BY id", id, now - 10 * MIN),
@@ -180,7 +180,7 @@ app.post('/api/products/:id', async q => {
   run('UPDATE products SET name=?,price=?,link=? WHERE id=?', b.name ?? p.name, b.price ?? p.price, b.link ?? p.link, id);
   let pulled = 0;
   if (b.price !== undefined && b.price !== p.price && p.price) for (const d of all("SELECT id,title,body FROM reddit WHERE product_id=? AND status='ready'", id)) if ((d.title + d.body).includes(p.price)) run('UPDATE reddit SET warn=? WHERE id=?', `价格已从 ${p.price} 改为 ${b.price || '空'}，这篇还是旧价格`, d.id);
-  if (b.price !== undefined && b.price !== p.price && p.price) for (const x of all("SELECT * FROM posts WHERE product_id=? AND status IN('draft','approved')", id)) if (x.lines.includes(p.price)) {
+  if (b.price !== undefined && b.price !== p.price && p.price) for (const x of all("SELECT * FROM posts WHERE product_id=? AND status IN('draft','approved')", id)) if ((x.lines + x.versions).includes(p.price)) {
     try { if (x.status === 'approved') { core.reopen(q.shop, x.id); pulled++; } run('UPDATE posts SET warn=?,rev=rev+1 WHERE id=?', `价格已从 ${p.price} 改为 ${b.price || '空'}，这条还是旧价格`, x.id); } catch {}
   }
   return { pulled };
@@ -202,7 +202,8 @@ app.post('/api/plan', async q => { requireAi(q.shop); core.startJob(q.shop, 'pla
 app.post('/api/posts/:id/:do', async q => {
   const id = parse(Id, q.params.id), s = q.shop;
   switch (q.params.do) {
-    case 'edit': return core.editPost(s, id, parse(z.object({ instruction: z.string().trim().min(1).max(500) }), q.body).instruction);
+    case 'edit': { const b = parse(z.object({ instruction: z.string().trim().min(1).max(500), platform: z.enum(Object.keys(NAMES)).optional() }), q.body); return core.editPost(s, id, b.instruction, b.platform); }
+    case 'adapt': await core.adaptPost(s, id); return { ok: 1 };
     case 'swap': await core.swapPost(s, id); return { ok: 1 };
     case 'media': core.setMedia(s, id, parse(z.object({ ids: z.array(Id).max(4) }), q.body).ids); return { ok: 1 };
     case 'time': core.setTime(s, id, parse(z.object({ at: z.number() }), q.body).at); return { ok: 1 };
