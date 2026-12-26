@@ -9,7 +9,7 @@ import fstatic from '@fastify/static';
 import { z } from 'zod';
 import cfg from './config.js';
 import { ai } from './ai.js';
-import { aiRow, dropKey, mark, openKey, publicAi, requireAi, saveKey } from './aikey.js';
+import { aiRow, dropKey, mark, modelFor, offers, openKey, publicAi, requireAi, saveKey } from './aikey.js';
 import * as core from './core.js';
 import * as reddit from './reddit.js';
 import { googleReady, googleUrl, googleUser } from './google.js';
@@ -132,7 +132,7 @@ app.get('/api/state', async q => {
   const posts = all("SELECT * FROM posts WHERE shop_id=? AND (at>? OR status='draft') ORDER BY at", id, now - 30 * DAY), targets = group(all('SELECT id,post_id,platform,caption,status,error,next_at,permalink,published_at,options FROM targets WHERE shop_id=?', id), 'post_id');
   const pend = one('SELECT data FROM pending_pages WHERE shop_id=? AND expires>?', id, now);
   return {
-    ai: publicAi(id), email: q.user.email, hasPass: !!q.user.pass, google: googleReady() ? !!q.user.google_sub : null, shop: { name: s.name, market: s.market, tz: MARKETS[s.market].tz, rules: j(s.rules), bio: `${cfg.appUrl}/s/${s.slug}`, bioReady: !!s.bio_ready }, markets: Object.entries(MARKETS).map(([k, m]) => [k, m.zh]),
+    ai: publicAi(id), aiOffers: offers(), email: q.user.email, hasPass: !!q.user.pass, google: googleReady() ? !!q.user.google_sub : null, shop: { name: s.name, market: s.market, tz: MARKETS[s.market].tz, rules: j(s.rules), bio: `${cfg.appUrl}/s/${s.slug}`, bioReady: !!s.bio_ready }, markets: Object.entries(MARKETS).map(([k, m]) => [k, m.zh]),
     platforms: Object.keys(NAMES).map(p => { const a = core.account(id, p); return { id: p, name: NAMES[p], ready: configured(p), account: a ? a.name : null, status: a?.status || null }; }),
     pickPage: pend ? JSON.parse(unseal(pend.data)).map(p => ({ id: p.ext_id, name: p.name })) : null,
     products: all('SELECT id,name,price,link,status,error FROM products WHERE shop_id=? ORDER BY id DESC', id).map(p => ({ ...p, facts: facts[p.id] || [], media: media[p.id] || [] })),
@@ -245,13 +245,14 @@ app.post('/api/inbox/:id/done', async q => { const c = core.own('inbox', q.shop,
 
 /* ---------- 卖家自己的 AI ---------- */
 app.post('/api/ai', async q => {
-  limit('ai' + q.shop, 20); const b = parse(z.object({ provider: z.enum(['deepseek', 'openai']), key: z.string().trim().max(300).default('') }), q.body);
+  limit('ai' + q.shop, 20); const b = parse(z.object({ provider: z.enum(offers().map(o => o.id)), key: z.string().trim().max(300).default(''), model: z.string().max(200).optional() }), q.body), model = b.provider === 'relay' ? modelFor('relay', b.model) : null, had = aiRow(q.shop);
+  if (!b.key && model && had?.provider === 'relay') b.key = openKey(had).key; // 只换模型，沿用原来的密钥
   if (!cfg.demo && !/^[\x21-\x7e]{20,}$/.test(b.key)) throw new UserError('密钥看起来不完整，请重新复制');
-  await ai.verify(b.provider, b.key); saveKey(q.shop, b.provider, b.key); return { ok: 1 };
+  await ai.verify(b.provider, b.key, model); saveKey(q.shop, b.provider, b.key, model); return { ok: 1 };
 });
 app.post('/api/ai/check', async q => {
   limit('ai' + q.shop, 20); requireAi(q.shop); const k = openKey(aiRow(q.shop));
-  try { await ai.verify(k.provider, k.key); mark(q.shop, k.sealed, 'ok'); } catch (e) { if (e.mark) mark(q.shop, k.sealed, e.mark, e.message); throw e; } return { ok: 1 };
+  try { await ai.verify(k.provider, k.key, k.model); mark(q.shop, k.sealed, 'ok'); } catch (e) { if (e.mark) mark(q.shop, k.sealed, e.mark, e.message); throw e; } return { ok: 1 };
 });
 app.post('/api/ai/remove', async q => { dropKey(q.shop); return { ok: 1 }; });
 

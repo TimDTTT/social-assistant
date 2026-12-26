@@ -143,6 +143,18 @@ sudo docker compose up -d
 - DeepSeek：在 https://platform.deepseek.com/api_keys 创建，先充值。
 - ChatGPT：在 https://platform.openai.com/api-keys 创建，先充值。ChatGPT 会员和接口是两笔钱。OpenAI 不支持的地区请不要用，名单见 https://developers.openai.com/api/docs/supported-countries 。
 
+**用你自己的 AI 接口**：如果你运营着 OpenAI 格式的中转接口，可以让卖家向你买密钥。在 `.env` 里填：
+
+```
+AI_RELAY_URL=https://你的接口域名/v1
+AI_RELAY_NAME=显示给卖家的名字
+AI_RELAY_KEY_PAGE=https://卖家充值和拿密钥的网页
+AI_RELAY_MODELS=标准版=deepseek-flash,高级版=另一个模型名
+AI_RELAY_ONLY=
+```
+
+地址只能在服务器上改，卖家改不了。`AI_RELAY_MODELS` 里排第一的是默认模型，最好选能看图片的；看不了图片的也能用，系统会改为只发文字。`AI_RELAY_ONLY=1` 会隐藏 DeepSeek 和 ChatGPT，已经接好的卖家不受影响。收费和余额由你的接口管理，本系统不收款。接入页和隐私政策会写明这项服务由你提供。
+
 密钥用 `APP_SECRET` 加密存放，页面上只显示最后 4 位。商品图片、资料和客户留言会发给卖家选的那一家。
 
 ## 日常

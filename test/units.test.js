@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
-Object.assign(process.env, { DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'su-')), APP_URL: 'https://app.example.com', APP_SECRET: 'x'.repeat(40), INVITE_CODE: 'i', TIKTOK_CLIENT_KEY: 'k', TIKTOK_CLIENT_SECRET: 's', YOUTUBE_CLIENT_ID: 'yk', YOUTUBE_CLIENT_SECRET: 'ys', X_CLIENT_ID: 'xk', X_CLIENT_SECRET: 'xs' });
+Object.assign(process.env, { DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'su-')), APP_URL: 'https://app.example.com', APP_SECRET: 'x'.repeat(40), INVITE_CODE: 'i', TIKTOK_CLIENT_KEY: 'k', TIKTOK_CLIENT_SECRET: 's', YOUTUBE_CLIENT_ID: 'yk', YOUTUBE_CLIENT_SECRET: 'ys', X_CLIENT_ID: 'xk', X_CLIENT_SECRET: 'xs', AI_RELAY_URL: 'https://ai.example.com/v1/chat/completions', AI_RELAY_NAME: '我的 AI', AI_RELAY_KEY_PAGE: 'https://ai.example.com/buy', AI_RELAY_MODELS: '标准版=deepseek-flash, 高级版=gpt-9' });
 const { nextDay, slots, strayNumbers, zoned, seal, unseal } = await import('../src/util.js'); const { isPublic, checkUrl, safeFetch } = await import('../src/safefetch.js'); const { platforms } = await import('../src/platforms.js');
 const { xLength, fitX } = await import('../src/xtext.js');
 const real = globalThis.fetch; let log = [];
@@ -96,4 +96,15 @@ test('密钥无效、没余额会标出来；换新密钥后旧报错不影响',
   web(() => [200, reply('{"text":"Hi"}')]); await ask(); assert.equal(aiRow(id).status, 'ok');
   const old = aiRow(id).key; saveKey(id, 'openai', K); web(() => [429, '{"error":{"message":"q","code":"insufficient_quota","type":"insufficient_quota"}}']); await assert.rejects(ask(), /余额/); saveKey(id, 'openai', K); mark(id, old, 'bad', 'x'); assert.equal(aiRow(id).status, 'ok');
   web(() => [429, '{"error":{"message":"slow","code":"rate_limit_exceeded"}}']); await assert.rejects(ask(), /太忙/); assert.equal(aiRow(id).status, 'ok'); web(() => [200, reply(null, { refusal: 'no' })]); await assert.rejects(ask(), /拒绝/); globalThis.fetch = real;
+});
+test('运营者自己的接口：地址固定，按所选模型调用，只发通用参数，看不了图就只发文字', async () => {
+  const { offers, modelFor } = await import('../src/aikey.js'); assert.deepEqual(offers().map(o => o.id), ['relay', 'deepseek', 'openai']); assert.deepEqual(offers()[0].models[1], { id: 'gpt-9', name: '高级版' });
+  saveKey(id, 'relay', K, 'deepseek-flash'); let s = web(() => [200, reply('好的：\n```json\n{"text":"Hi"}\n```')]); assert.deepEqual(await ask(), { text: 'Hi' });
+  assert.equal(s[0].u, 'https://ai.example.com/v1/chat/completions'); assert.equal(s[0].h.get('authorization'), 'Bearer ' + K); assert.deepEqual(Object.keys(s[0].b).sort(), ['max_tokens', 'messages', 'model']); assert.equal(s[0].b.model, 'deepseek-flash');
+  assert.equal(publicAi(id).name, '我的 AI'); assert.equal(publicAi(id).model, '标准版'); assert.equal(modelFor('relay', '已下架'), 'deepseek-flash');
+  saveKey(id, 'relay', K, 'gpt-9'); const go = () => ai.plan(shop, { products: [], media: [{ id: 1, product_id: 1, kind: 'image', thumb: 't.jpg' }], count: 6, results: [], recent: [] }), pic = r => r.b.messages[1].content.some(c => c.type === 'image_url');
+  s = web(n => n === 1 ? [400, '{"error":{"message":"image not supported"}}'] : [200, reply('{"posts":[]}')]); await go(); assert.deepEqual(s.map(pic), [true, false]); assert.equal(s[0].b.max_completion_tokens, 8000); s = web(() => [200, reply('{"posts":[]}')]); await go(); assert.deepEqual(s.map(pic), [false]);
+  web(() => [403, '{"error":{"message":"no money","code":"insufficient_user_quota"}}']); await assert.rejects(ask(), /我的 AI 账户余额不足/); assert.equal(publicAi(id).status, 'quota'); globalThis.fetch = real;
+  const { execFileSync } = await import('node:child_process'), boot = env => { try { return execFileSync(process.execPath, ['-e', "import('./src/config.js').then(m => console.log(JSON.stringify(m.default.ai.relay)))"], { env: { ...process.env, ...env }, encoding: 'utf8', stdio: 'pipe' }); } catch (e) { return e.stderr; } };
+  assert.match(boot({ AI_RELAY_URL: 'http://ai.example.com/v1' }), /https/); assert.match(boot({ AI_RELAY_MODELS: '' }), /AI_RELAY_MODELS/); assert.match(boot({ AI_RELAY_URL: '' }), /null/); assert.match(boot({ AI_RELAY_URL: 'http://oneapi:3000/v1/' }), /"http:\/\/oneapi:3000\/v1"/);
 });

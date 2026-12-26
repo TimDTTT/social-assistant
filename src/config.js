@@ -19,6 +19,17 @@ function secret() {
   return fs.readFileSync(f, 'utf8');
 }
 
+/** 运营者自己的 AI 接口（OpenAI 格式）。地址只能由服务器上的 .env 指定，卖家改不了 */
+function relay() {
+  if (!e.AI_RELAY_URL) return null;
+  let u; try { u = new URL(e.AI_RELAY_URL.trim()); } catch { throw new Error('AI_RELAY_URL 格式不对，例如 https://api.example.com/v1'); }
+  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && (!u.hostname.includes('.') || u.hostname === '127.0.0.1'))) throw new Error('AI_RELAY_URL 必须是 https:// 开头，否则密钥会明文传输');
+  const models = (e.AI_RELAY_MODELS || '').split(',').map(s => s.trim()).filter(Boolean).map(s => { const i = s.indexOf('='); return i < 0 ? { id: s, name: s } : { id: s.slice(i + 1).trim(), name: s.slice(0, i).trim() }; });
+  if (!models.length || models.some(m => !m.id || !m.name)) throw new Error('填了 AI_RELAY_URL，还要在 AI_RELAY_MODELS 里写上模型名，例如 标准版=deepseek-flash');
+  const page = e.AI_RELAY_KEY_PAGE || ''; if (page && !/^https:\/\//.test(page)) throw new Error('AI_RELAY_KEY_PAGE 必须是 https:// 开头的网址');
+  return { url: (u.origin + u.pathname).replace(/\/(chat\/completions)?\/*$/, ''), name: e.AI_RELAY_NAME || '本站 AI', page, models, only: e.AI_RELAY_ONLY === '1' };
+}
+
 const port = Number(e.PORT || 3000);
 const cfg = {
   demo, dataDir, port,
@@ -28,7 +39,7 @@ const cfg = {
   inviteCode: e.INVITE_CODE || '',
   contact: e.CONTACT_EMAIL || '',
   company: e.COMPANY_NAME || '社媒助理',
-  ai: { models: { openai: e.OPENAI_MODEL || 'gpt-6.2-sol', deepseek: e.DEEPSEEK_MODEL || 'deepseek-flash' }, daily: Number(e.AI_DAILY_LIMIT || 80) },
+  ai: { models: { openai: e.OPENAI_MODEL || 'gpt-6.2-sol', deepseek: e.DEEPSEEK_MODEL || 'deepseek-flash' }, daily: Number(e.AI_DAILY_LIMIT || 80), relay: relay() },
   graphVersion: e.GRAPH_VERSION || 'v25.0',
   google: { id: e.GOOGLE_CLIENT_ID || '', secret: e.GOOGLE_CLIENT_SECRET || '' },
   facebook: { id: e.META_APP_ID || '', secret: e.META_APP_SECRET || '' },

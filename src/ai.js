@@ -1,47 +1,55 @@
-// 用卖家自己的 ChatGPT 或 DeepSeek 密钥写内容。两家都走 OpenAI 格式的接口
+// 用卖家自己的密钥写内容：ChatGPT、DeepSeek，或运营者指定的接口。都走 OpenAI 格式
 import fs from 'node:fs';
 import OpenAI from 'openai';
 import { z } from 'zod';
-import { mark, openKey, requireAi } from './aikey.js';
+import { PROVIDERS as NAME, mark, modelFor, openKey, requireAi } from './aikey.js';
 import cfg from './config.js';
 import { run } from './db.js';
 import { charge, today } from './usage.js';
 import { mediaPath } from './media.js';
 import { MARKETS, UserError } from './util.js';
 
-const NAME = { openai: 'ChatGPT', deepseek: 'DeepSeek' };
-const BASE = { openai: 'https://api.openai.com/v1', deepseek: 'https://api.deepseek.com' };
+const BASE = { openai: 'https://api.openai.com/v1', deepseek: 'https://api.deepseek.com', relay: cfg.ai.relay?.url };
+const blind = new Set(); // 指定接口里看不了图片的模型，记住后只发文字
+const noPics = c => Array.isArray(c) ? [...c.filter(x => x.type !== 'image_url'), { type: 'text', text: 'The images could not be shown to you. Do not describe what is in them.' }] : c;
+/** 不强制格式的模型常在 JSON 外面包代码框或说明，取出中间那段 */
+const inner = s => { const a = s.indexOf('{'), b = s.lastIndexOf('}'); return a >= 0 && b > a ? s.slice(a, b + 1) : s; };
 class KeyError extends UserError { constructor(status, msg) { super(msg, 400); this.mark = status; } }
 
-function explain(e, p) {
+function explain(e, p, model) {
   const n = NAME[p], code = String(e.code || e.type || '');
   if (e instanceof OpenAI.APIConnectionError) return new UserError(`连不上 ${n}，请稍后再试`, 503);
   if (!(e instanceof OpenAI.APIError)) return null;
   console.warn('AI 请求失败', p, e.status, code); // 不记录报错原文，里面可能带密钥片段
+  if (e.status === 402 || /insufficient_(user_)?quota|quota_not_enough|insufficient_balance|billing/.test(code)) return new KeyError('quota', `${n} 账户余额不足，充值后再试`);
   if (e.status === 401) return new KeyError('bad', `${n} 密钥无效，请换一个`);
-  if (e.status === 402 || /insufficient_quota|billing/.test(code)) return new KeyError('quota', `${n} 账户余额不足，充值后再试`);
   if (e.status === 403) return new KeyError('bad', `${n} 拒绝了这个密钥，可能是权限不够，或所在地区不在它的服务范围`);
-  if (e.status === 404) return new KeyError('bad', `这个密钥用不了 ${n} 的 ${cfg.ai.models[p]} 模型`);
+  if (e.status === 404) return new KeyError('bad', `这个密钥用不了 ${n} 的 ${model} 模型`);
   if (e.status === 429) return new UserError(`${n} 现在太忙了，过几分钟再试`, 503);
   if (e.status >= 500) return new UserError(`${n} 暂时出了问题，请稍后再试`, 503);
   return new UserError(`${n} 没能处理这次请求，请联系管理员`, 503);
 }
 
-async function call({ provider, key }, schema, system, content, effort, onUsage) {
-  const { $schema, ...shape } = z.toJSONSchema(schema), strict = provider === 'openai';
+async function call({ provider, key, model: want }, schema, system, content, effort, onUsage) {
+  const { $schema, ...shape } = z.toJSONSchema(schema), strict = provider === 'openai', relay = provider === 'relay', model = modelFor(provider, want);
   const client = new OpenAI({ apiKey: key, baseURL: BASE[provider], organization: null, project: null, timeout: 5 * 6e4, maxRetries: 1 });
   // ChatGPT 能强制按格式输出；DeepSeek 只保证是 JSON，格式要写进提示词，再由下面校验
   const sys = strict ? system : `${system}\n\nReply with one JSON object only, no other text. It must match this JSON Schema exactly, with every property present:\n${JSON.stringify(shape)}`;
-  const body = { model: cfg.ai.models[provider], messages: [{ role: 'system', content: sys }, { role: 'user', content }], ...(strict
+  const body = { model, messages: [{ role: 'system', content: sys }, { role: 'user', content: relay && blind.has(model) ? noPics(content) : content }], ...(strict
     ? { store: false, reasoning_effort: effort, max_completion_tokens: 16000, response_format: { type: 'json_schema', json_schema: { name: 'result', strict: true, schema: shape } } }
+    : relay ? { [/^(gpt-|o\d)/.test(model) ? 'max_completion_tokens' : 'max_tokens']: 8000 } // 各家模型支持的参数不同，只发通用的
     : { reasoning_effort: effort, max_tokens: 32000, response_format: { type: 'json_object' } }) };
   for (let i = 0; i < 2; i++) {
-    let r; try { r = await client.chat.completions.create(body); } catch (e) { throw explain(e, provider) || e; }
+    let r; try { r = await client.chat.completions.create(body); } catch (e) {
+      if (relay && [400, 404, 415, 422].includes(e.status) && Array.isArray(content) && content.some(x => x.type === 'image_url') && !blind.has(model)) {
+        body.messages[1].content = noPics(content); r = await client.chat.completions.create(body).catch(e2 => { throw explain(e2, provider, model) || e2; }); blind.add(model); console.warn('这个模型看不了图片，改为只发文字', model);
+      } else throw explain(e, provider, model) || e;
+    }
     onUsage?.(r.usage);
     const c = r.choices?.[0];
     if (c?.message?.refusal || c?.finish_reason === 'content_filter') throw new UserError('AI 拒绝处理这个内容，请检查商品是否属于平台禁售类');
     if (c?.finish_reason === 'length') continue;
-    let v; try { v = JSON.parse(c?.message?.content || ''); } catch { continue; }
+    let v; try { v = JSON.parse(relay ? inner(c?.message?.content || '') : c?.message?.content || ''); } catch { continue; }
     const ok = schema.safeParse(v); if (ok.success) return ok.data;
   }
   throw new UserError('AI 这次没写好，请再试一次', 503);
@@ -107,7 +115,7 @@ const data = o => ({ type: 'text', text: `<data>\n${JSON.stringify(o)}\n</data>`
 
 const real = {
   /** 保存前先真的用一次，确认密钥、余额和模型都没问题 */
-  verify: (provider, key) => call({ provider, key }, z.object({ text: z.string() }), 'Translate the user text into English. Put the translation in "text".', '你好', 'low'),
+  verify: (provider, key, model) => call({ provider, key, model }, z.object({ text: z.string() }), 'Translate the user text into English. Put the translation in "text".', '你好', 'low'),
   readProduct: (shop, { text, media }) => ask(shop, z.object({ name_zh: z.string(), name_local: z.string(), price: z.string(), facts: z.array(z.object({ zh: z.string(), question: z.string().nullable(), why: z.string().nullable() })) }),
     `Extract what is known about one product, for a Chinese seller to confirm. The material may be a product page or the seller's notes, plus photos.
 name_zh: short Chinese name. name_local: natural product name in ${MARKETS[shop.market].lang}. price: exactly as shown with currency symbol, or "" if absent.
