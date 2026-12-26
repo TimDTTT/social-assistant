@@ -127,7 +127,7 @@ app.get('/api/state', async q => {
   const id = q.shop, now = Date.now(), s = core.shopOf(id);
   if (now - s.seen > 36e5) run('UPDATE shops SET seen=? WHERE id=?', now, id);
   const group = (rows, k) => rows.reduce((m, r) => ((m[r[k]] ??= []).push(r), m), {});
-  const facts = group(all('SELECT id,product_id,zh,question,why,status FROM facts WHERE shop_id=? ORDER BY id', id), 'product_id'), media = group(all('SELECT id,product_id,kind,file,thumb,duration FROM media WHERE shop_id=? ORDER BY id', id), 'product_id');
+  const facts = group(all('SELECT id,product_id,zh,question,why,status FROM facts WHERE shop_id=? ORDER BY id', id), 'product_id'), media = group(all('SELECT id,product_id,kind,file,thumb,duration,width,height FROM media WHERE shop_id=? ORDER BY id', id), 'product_id');
   const posts = all("SELECT * FROM posts WHERE shop_id=? AND (at>? OR status='draft') ORDER BY at", id, now - 30 * DAY), targets = group(all('SELECT id,post_id,platform,caption,status,error,permalink,published_at,options FROM targets WHERE shop_id=?', id), 'post_id');
   const pend = one('SELECT data FROM pending_pages WHERE shop_id=? AND expires>?', id, now);
   return {
@@ -135,7 +135,7 @@ app.get('/api/state', async q => {
     platforms: Object.keys(NAMES).map(p => { const a = core.account(id, p); return { id: p, name: NAMES[p], ready: configured(p), account: a ? a.name : null, status: a?.status || null }; }),
     pickPage: pend ? JSON.parse(unseal(pend.data)).map(p => ({ id: p.ext_id, name: p.name })) : null,
     products: all('SELECT id,name,price,link,status,error FROM products WHERE shop_id=? ORDER BY id DESC', id).map(p => ({ ...p, facts: facts[p.id] || [], media: media[p.id] || [] })),
-    posts: posts.map(p => ({ ...p, lines: j(p.lines), tags: j(p.tags), media: j(p.media), targets: targets[p.id] || [], captions: p.status === 'draft' ? Object.fromEntries(Object.keys(NAMES).map(k => [k, core.caption(s, p, k, one('SELECT link FROM products WHERE id=?', p.product_id).link ? '（自动加上可统计点击的商品链接）' : '')])) : null })),
+    posts: posts.map(p => { const link = one('SELECT link FROM products WHERE id=?', p.product_id).link; return { ...p, lines: j(p.lines), tags: j(p.tags), media: j(p.media), targets: targets[p.id] || [], xCut: p.status === 'draft' ? core.xCut(p, link) : 0, captions: p.status === 'draft' ? Object.fromEntries(Object.keys(NAMES).map(k => [k, core.caption(s, p, k, !link ? '' : k === 'x' ? `${cfg.appUrl}/r/…` : '（自动加上可统计点击的商品链接）')])) : null }; }),
     inbox: all("SELECT i.id,i.author,i.text,i.zh,i.kind,i.source,i.replies,i.status,i.reply,i.error,i.at,t.platform,t.permalink,p.title FROM inbox i JOIN targets t ON t.id=i.target_id JOIN posts p ON p.id=t.post_id WHERE i.shop_id=? AND (i.status IN('new','check') OR i.at>?) ORDER BY i.at DESC LIMIT 100", id, now - 7 * DAY).map(c => ({ ...c, replies: c.replies ? j(c.replies) : [] })),
     jobs: all("SELECT id,kind,ref,status,error FROM jobs WHERE shop_id=? AND (status='running' OR created>?) ORDER BY id", id, now - 10 * MIN),
   };
@@ -202,7 +202,7 @@ app.post('/api/posts/:id/:do', async q => {
     case 'swap': await core.swapPost(s, id); return { ok: 1 };
     case 'media': core.setMedia(s, id, parse(z.object({ ids: z.array(Id).max(4) }), q.body).ids); return { ok: 1 };
     case 'time': core.setTime(s, id, parse(z.object({ at: z.number() }), q.body).at); return { ok: 1 };
-    case 'approve': await core.approve(s, id, parse(z.object({ rev: z.number(), platforms: z.array(z.enum(['facebook', 'instagram', 'tiktok'])).max(3), tiktok: z.object({ privacy: z.string(), comment: z.boolean(), duet: z.boolean(), stitch: z.boolean(), disclose: z.boolean(), organic: z.boolean(), branded: z.boolean() }).partial().optional() }), q.body)); return { ok: 1 };
+    case 'approve': await core.approve(s, id, parse(z.object({ rev: z.number(), platforms: z.array(z.enum(Object.keys(NAMES))).max(5), tiktok: z.object({ privacy: z.string(), comment: z.boolean(), duet: z.boolean(), stitch: z.boolean(), disclose: z.boolean(), organic: z.boolean(), branded: z.boolean() }).partial().optional(), youtube: z.object({ title: z.string().max(400), text: z.string().max(5000), privacy: z.string(), kids: z.boolean() }).partial().optional(), disclose: z.object({ ai: z.boolean(), paid: z.boolean() }).partial().optional() }), q.body)); return { ok: 1 };
     case 'reopen': core.reopen(s, id); return { ok: 1 };
     case 'delete': core.dropPost(s, id); return { ok: 1 };
   }
@@ -247,8 +247,8 @@ app.get('/auth/:p/callback', async (q, r) => {
   if (!s || s.platform !== p || s.session !== q.sid || s.expires < Date.now()) return back(r, 'fail', '连接超时了，请再点一次');
   if (!q.query.code) return back(r, 'fail', '你取消了授权，账号没有连接');
   try {
-    const list = await platforms[p].exchange(String(q.query.code));
-    if (!list.length) return back(r, 'fail', '没找到你能管理的 Facebook 主页。个人号不能用，需要先创建一个主页');
+    const list = await platforms[p].exchange(String(q.query.code), s.state);
+    if (!list.length) return back(r, 'fail', p === 'youtube' ? '这个 Google 账号还没有 YouTube 频道，请先到 YouTube 创建一个' : '没找到你能管理的 Facebook 主页。个人号不能用，需要先创建一个主页');
     if (list.length > 1) { run('INSERT OR REPLACE INTO pending_pages VALUES(?,?,?)', q.shop, seal(JSON.stringify(list)), Date.now() + 15 * MIN); return r.redirect('/#pick'); }
     core.saveAccount(q.shop, p, list[0]); return back(r, 'ok', `${NAMES[p]} 已连接：${list[0].name}`);
   } catch (e) { console.warn('连接失败', p, e.kind, e.detail || e.message); return back(r, 'fail', `${NAMES[p]} 没连上，请再试一次`); }
@@ -257,7 +257,7 @@ app.post('/api/pages/:id', async q => {
   const row = one('SELECT data FROM pending_pages WHERE shop_id=? AND expires>?', q.shop, Date.now()), pg = row && JSON.parse(unseal(row.data)).find(x => x.ext_id === q.params.id);
   if (!pg) throw new UserError('选择超时了，请重新连接 Facebook'); core.saveAccount(q.shop, 'facebook', pg); run('DELETE FROM pending_pages WHERE shop_id=?', q.shop); return { ok: 1 };
 });
-app.post('/api/accounts/:p/disconnect', async q => { run('DELETE FROM accounts WHERE shop_id=? AND platform=?', q.shop, q.params.p); return { ok: 1 }; });
+app.post('/api/accounts/:p/disconnect', async q => { await core.disconnect(q.shop, q.params.p); return { ok: 1 }; });
 
 /* ---------- 公开页面 ---------- */
 const BOT = /bot|crawl|spider|facebookexternalhit|preview|meta-external|bytespider|slurp|curl|python/i;

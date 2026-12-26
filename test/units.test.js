@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
-Object.assign(process.env, { DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'su-')), APP_URL: 'https://app.example.com', APP_SECRET: 'x'.repeat(40), INVITE_CODE: 'i', TIKTOK_CLIENT_KEY: 'k', TIKTOK_CLIENT_SECRET: 's' });
+Object.assign(process.env, { DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'su-')), APP_URL: 'https://app.example.com', APP_SECRET: 'x'.repeat(40), INVITE_CODE: 'i', TIKTOK_CLIENT_KEY: 'k', TIKTOK_CLIENT_SECRET: 's', YOUTUBE_CLIENT_ID: 'yk', YOUTUBE_CLIENT_SECRET: 'ys', X_CLIENT_ID: 'xk', X_CLIENT_SECRET: 'xs' });
 const { slots, strayNumbers, zoned, seal, unseal } = await import('../src/util.js'); const { isPublic, checkUrl, safeFetch } = await import('../src/safefetch.js'); const { platforms } = await import('../src/platforms.js');
+const { xLength, fitX } = await import('../src/xtext.js');
 const real = globalThis.fetch; let log = [];
-const mock = fn => { log = []; globalThis.fetch = async (u, o) => { u = new URL(u); const body = o.body instanceof URLSearchParams ? Object.fromEntries(o.body) : typeof o.body === 'string' ? JSON.parse(o.body) : o.body; log.push({ u, o, body }); const r = fn(u, body, o); return new Response(typeof r[1] === 'string' ? r[1] : JSON.stringify(r[1]), { status: r[0] }); }; };
+const mock = fn => { log = []; globalThis.fetch = async (u, o) => { u = new URL(u); const body = o.body instanceof URLSearchParams ? Object.fromEntries(o.body) : typeof o.body === 'string' && o.body ? JSON.parse(o.body) : o.body; log.push({ u, o, body }); const r = fn(u, body, o); return new Response(typeof r[1] === 'string' ? r[1] : JSON.stringify(r[1]), { status: r[0], headers: r[2] }); }; };
 const ctx = (x = {}) => { const ref = x.ref || {}, ev = []; return { caption: 'Hello', media: [{ kind: 'image', file: 'a.jpg' }], options: {}, token: 'T', ext: '9', ref, ev, save: o => { Object.assign(ref, o); ev.push('save'); }, commit: () => ev.push('commit'), ...x, ref }; };
 
 test('当地时间换算，含夏令时；发布日不重复', () => {
@@ -37,6 +38,34 @@ test('TikTok 大视频分段上传，末段前才算提交', async () => {
   const { mediaPath } = await import('../src/media.js'); fs.truncateSync(fs.openSync(mediaPath('v.mp4'), 'w'), 75 * 2 ** 20);
   mock(u => u.pathname.includes('creator_info') ? [200, info] : u.host === 'up.tiktok.com' ? [201, ''] : [200, { data: { publish_id: 'P', upload_url: 'https://up.tiktok.com/x' }, error: { code: 'ok' } }]);
   const c = ctx({ media: [{ kind: 'video', file: 'v.mp4', duration: 20 }], options: { privacy: 'SELF_ONLY', stitch: true } }); await platforms.tiktok.advance(c); assert.equal(log[1].body.source_info.total_chunk_count, 7); assert.equal(log[1].body.post_info.disable_stitch, true); const ups = log.slice(2); assert.equal(ups.length, 7); assert.equal(ups[6].o.headers['content-range'], `bytes ${60 * 2 ** 20}-${75 * 2 ** 20 - 1}/${75 * 2 ** 20}`); assert.equal(ups[6].body.size, 15 * 2 ** 20); assert.deepEqual(c.ev, ['save', 'commit']);
+});
+test('YouTube：分步上传，断线后问清进度再接着传，不会重复', async () => {
+  const { mediaPath } = await import('../src/media.js'); fs.writeFileSync(mediaPath('y.mp4'), Buffer.alloc(1000)); let put = 'drop', state = 'uploaded';
+  mock((u, b, o) => { if (u.pathname.startsWith('/upload/')) return [200, {}, { location: 'https://www.googleapis.com/up?upload_id=1' }]; if (u.pathname === '/up') { if (/^bytes \*/.test(o.headers['content-range'])) return [308, '', { range: 'bytes=0-399' }]; if (put === 'drop') throw new Error('断线'); return [200, { id: 'VID' }]; } return [200, { items: [{ status: { uploadStatus: state } }] }]; });
+  const c = ctx({ media: [{ kind: 'video', file: 'y.mp4' }], options: { title: 'T1', privacy: 'unlisted', kids: false, ai: true, paid: false } }); await assert.rejects(platforms.youtube.advance(c), e => e.kind === 'net'); assert.equal(c.ev.at(-1), 'commit');
+  const b = log[0].body; assert.equal(b.snippet.title, 'T1'); assert.equal(b.status.privacyStatus, 'unlisted'); assert.equal(b.status.selfDeclaredMadeForKids, false); assert.equal(b.status.containsSyntheticMedia, true); assert.equal(log[0].o.headers['x-upload-content-length'], '1000');
+  put = 'ok'; assert.deepEqual(await platforms.youtube.advance(c), { wait: 60 }); assert.equal(log.at(-1).o.headers['content-range'], 'bytes 400-999/1000'); assert.equal(log.at(-1).body.size, 600); assert.equal(log.filter(l => l.u.pathname.startsWith('/upload/')).length, 1);
+  assert.deepEqual(await platforms.youtube.advance(c), { wait: 60 }); state = 'processed'; assert.equal((await platforms.youtube.advance(c)).url, 'https://www.youtube.com/shorts/VID');
+  mock(() => [404, '']); await assert.rejects(platforms.youtube.advance(ctx({ media: c.media, options: c.options, ref: { up: 'https://www.googleapis.com/up', sent: 1 } })), e => e.kind === 'unsure');
+  mock(() => [403, { error: { code: 403, message: 'q', errors: [{ reason: 'quotaExceeded' }] } }]); await assert.rejects(platforms.youtube.advance(ctx({ media: c.media, options: c.options })), /名额/);
+  mock(() => [403, { error: { code: 403, message: 'x', errors: [{ reason: 'commentsDisabled' }] } }]); assert.deepEqual(await platforms.youtube.comments({ id: '1', token: 'T' }), []);
+});
+test('X：授权校验码对得上；图文、视频、收回复', async () => {
+  const cr = await import('node:crypto'), q = new URL(platforms.x.authUrl('ST')).searchParams; mock(u => u.pathname.endsWith('/token') ? [200, { access_token: 'A', refresh_token: 'R', expires_in: 7200 }] : [200, { data: { id: '9', username: 'shop' } }]);
+  assert.equal((await platforms.x.exchange('C', 'ST'))[0].name, '@shop'); assert.equal(cr.createHash('sha256').update(log[0].body.code_verifier).digest('base64url'), q.get('code_challenge')); assert.equal(log[0].o.headers.authorization, 'Basic ' + Buffer.from('xk:xs').toString('base64'));
+  const { mediaPath } = await import('../src/media.js'); fs.writeFileSync(mediaPath('a.jpg'), 'JPG'); fs.writeFileSync(mediaPath('x.mp4'), Buffer.alloc(9 * 2 ** 20)); let st = 'in_progress';
+  const api = u => u.pathname.endsWith('/initialize') ? [200, { data: { id: 'V' } }] : u.pathname.endsWith('/append') ? [200, {}] : u.pathname.endsWith('/finalize') ? [200, { data: { id: 'V', processing_info: { state: 'pending', check_after_secs: 3 } } }] : u.pathname.endsWith('/tweets') ? [201, { data: { id: '77' } }] : u.search ? [200, { data: { processing_info: { state: st } } }] : [200, { data: { id: 'I' } }];
+  mock(api); let c = ctx({ options: { ai: true } }); assert.equal((await platforms.x.advance(c)).url, 'https://x.com/i/status/77'); assert.equal(log[0].body.get('media_category'), 'tweet_image'); assert.deepEqual(log[1].body, { text: 'Hello', media: { media_ids: ['I'] }, made_with_ai: true }); assert.deepEqual(c.ev, ['save', 'commit']);
+  mock(api); c = ctx({ media: [{ kind: 'video', file: 'x.mp4' }] }); assert.deepEqual(await platforms.x.advance(c), { wait: 3 }); const seg = log.filter(l => l.u.pathname.endsWith('/append')); assert.deepEqual(seg.map(l => l.body.get('segment_index')), ['0', '1', '2']); assert.equal(seg[2].body.get('media').size, 2 ** 20); assert.ok(!c.ev.includes('commit'));
+  assert.deepEqual(await platforms.x.advance(c), { wait: 10 }); st = 'succeeded'; assert.equal((await platforms.x.advance(c)).id, '77'); assert.deepEqual(log.at(-1).body.media.media_ids, ['V']);
+  mock(() => [200, { data: [{ id: '5', conversation_id: '77', author_id: '2', in_reply_to_user_id: '9', text: '@shop @b Still there? @c', created_at: '2026-12-01T00:00:00Z' }, { id: '6', conversation_id: '1', author_id: '3', text: 'hi @shop' }], includes: { users: [{ id: '2', username: 'meg' }] }, meta: { newest_id: '6' } }]);
+  const m = await platforms.x.mentions({ token: 'T', ext: '9', since: null, from: Date.UTC(2026, 11, 1) }); assert.equal(m.newest, '6'); assert.equal(m.list.length, 1); assert.equal(m.list[0].text, 'Still there? @c'); assert.equal(log[0].u.searchParams.get('start_time'), '2026-12-01T00:00:00Z');
+  for (const [s, b, k, re] of [[402, { title: 'CreditsDepleted' }, 'fatal', /余额/], [403, { detail: 'You are not allowed to create a Tweet with duplicate content.' }, 'fatal', /一样/], [429, {}, 'retry', /频率/]]) { mock(() => [s, b]); await assert.rejects(platforms.x.reply({ id: '1', text: 'x', token: 'T' }), e => e.kind === k && re.test(e.message)); }
+  mock(() => [400, { error: 'invalid_request', error_description: 'Value passed for the token was invalid.' }]); await assert.rejects(platforms.x.refresh({ refresh: 'R' }), e => e.kind === 'auth');
+});
+test('X 字数：和官方规则一致，整句取舍', () => {
+  for (const [s, n] of [['Hello, world! 👋', 16], ['折叠灯 hello', 12], ['👨‍👩‍👧‍👦 🙋🏽 1️⃣ 🇺🇸 ©', 13], ['see https://example.com/very/long/path?x=1 now', 31], ['“quotes” — … • → €', 22]]) assert.equal(xLength(s), n, s);
+  assert.deepEqual(fitX(['a'.repeat(270), 'b'], [{ text: '#tag #two#' }]), { text: 'a'.repeat(270) + '\nb', cut: 0 }); assert.deepEqual(fitX(['a'.repeat(260), 'b'], [{ text: 'https://a.co/r/1', must: true }]), { text: '', cut: 2 }); assert.equal(fitX(['a'.repeat(200), 'b'.repeat(90)], []).cut, 1);
 });
 test('错误分类', async () => {
   const kind = async (s, e) => { mock(() => [s, { error: e }]); try { await platforms.facebook.reply({ id: '1', text: 'x', token: 'T' }); } catch (x) { return x.kind; } };

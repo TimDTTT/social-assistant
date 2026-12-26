@@ -34,9 +34,11 @@ const cfg = {
   facebook: { id: e.META_APP_ID || '', secret: e.META_APP_SECRET || '' },
   instagram: { id: e.INSTAGRAM_APP_ID || '', secret: e.INSTAGRAM_APP_SECRET || '' },
   tiktok: { id: e.TIKTOK_CLIENT_KEY || '', secret: e.TIKTOK_CLIENT_SECRET || '' },
+  youtube: { id: e.YOUTUBE_CLIENT_ID || '', secret: e.YOUTUBE_CLIENT_SECRET || '' },
+  x: { id: e.X_CLIENT_ID || '', secret: e.X_CLIENT_SECRET || '', links: e.X_LINKS === '1' },
 };
 if (!demo) {
   if (!cfg.inviteCode) throw new Error('缺少 INVITE_CODE：没有邀请码，任何人都能注册并占用你的服务器');
-  if (!/^https:\/\//.test(cfg.appUrl)) throw new Error('APP_URL 必须是 https:// 开头的正式网址，三个平台都要求');
+  if (!/^https:\/\//.test(cfg.appUrl)) throw new Error('APP_URL 必须是 https:// 开头的正式网址，各平台都要求');
 }
 export default cfg;

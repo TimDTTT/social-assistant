@@ -37,8 +37,9 @@ const plat = (name, async_) => ({
   exchange: async () => name === 'facebook' ? [{ ext_id: 'pg1', name: '演示主页', token: 'demo' }, { ext_id: 'pg2', name: '演示主页 2', token: 'demo' }] : [{ ext_id: name + '1', name: 'demo_shop', token: 'demo' }],
   creator: async () => ({ name: '演示账号 demo_shop', privacy: ['PUBLIC_TO_EVERYONE', 'MUTUAL_FOLLOW_FRIENDS', 'SELF_ONLY'], noComment: false, noDuet: false, noStitch: true, maxSec: 600 }),
   async advance({ ref, save, commit, caption }) { if (async_ && !ref.pub) { commit(); save({ pub: 1 }); return { wait: 0 }; } if (!async_) commit(); const id = `demo-${name}-${++n}-${Date.now()}`; sent.set(id, caption); return { done: true, id, url: null }; },
+  mentions: async ({ ids }) => ({ list: ids.map(id => ({ id: id + '-c1', post: id, author: '@megan_r', text: 'Is this still in stock?', at: Date.now() })), newest: null }),
   comments: async ({ id }) => [{ id: id + '-c1', author: 'Megan R.', text: 'Is this still in stock?', at: Date.now() }],
   reply: async () => ({}),
   metrics: async ({ id }) => { const k = [...id].reduce((a, c) => a + c.charCodeAt(0), 0); return { views: 120 + k % 400, likes: 5 + k % 30, comments: 1, shares: k % 5 }; },
 });
-export const platforms = { facebook: plat('facebook'), instagram: plat('instagram'), tiktok: plat('tiktok', true) };
+export const platforms = { facebook: plat('facebook'), instagram: plat('instagram'), tiktok: plat('tiktok', true), youtube: plat('youtube'), x: plat('x') };

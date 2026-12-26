@@ -1,6 +1,6 @@
 # 社媒助理
 
-给跨境卖家用的海外社媒系统：放商品，AI 写一周内容，卖家看中文点确认，系统按时发到 Facebook、Instagram、TikTok，再收留言、看结果。
+给跨境卖家用的海外社媒系统：放商品，AI 写一周内容，卖家看中文点确认，系统按时发到 Facebook、Instagram（含 Reels）、TikTok、YouTube Shorts 和 X，再收留言、看结果。
 
 ## 先看看效果（演示模式）
 
@@ -20,7 +20,7 @@ npm run demo
 
 ### 1. 准备
 
-- 一台**海外**服务器（要能访问 Facebook、TikTok、OpenAI 和 DeepSeek），建议 2 核 4G，装好 Docker。
+- 一台**海外**服务器（要能访问 Facebook、TikTok、YouTube、X、OpenAI 和 DeepSeek），建议 2 核 4G，装好 Docker。
 - 一个域名，解析到这台服务器，开放 80 和 443 端口。
 - 不用准备 AI 密钥：每个卖家在“设置”里接自己的 DeepSeek 或 ChatGPT，费用由他们直接付给 AI 公司。
 
@@ -68,7 +68,7 @@ sudo bash install.sh
 
 ### 3. 申请平台权限
 
-三个平台都会看这几个网址（系统自带，先填好公司名和邮箱，并请人看过内容）：
+各平台都会看这几个网址（系统自带，先填好公司名和邮箱，并请人看过内容）：
 
 - 隐私政策 `https://你的域名/privacy`
 - 服务条款 `https://你的域名/terms`
@@ -79,6 +79,8 @@ sudo bash install.sh
 | Facebook | `https://你的域名/auth/facebook/callback` | `pages_show_list` `pages_manage_posts` `pages_read_engagement` `pages_read_user_content` `pages_manage_engagement` `read_insights` |
 | Instagram（选 Instagram Login） | `https://你的域名/auth/instagram/callback` | `instagram_business_basic` `instagram_business_content_publish` `instagram_business_manage_comments` `instagram_business_manage_insights` |
 | TikTok（Login Kit + Content Posting API，打开 Direct Post） | `https://你的域名/auth/tiktok/callback` | `user.info.basic` `video.publish` `video.list` |
+| YouTube Shorts | `https://你的域名/auth/youtube/callback` | `https://www.googleapis.com/auth/youtube.force-ssl` |
+| X（Web App，机密客户端） | `https://你的域名/auth/x/callback` | `tweet.read` `tweet.write` `users.read` `media` `offline.access` |
 
 **Meta**：审核前，只有在应用里加了角色的人能连接，先用自己的账号测试。给其他卖家用，需要企业认证和应用审核（Advanced Access）。
 
@@ -90,6 +92,28 @@ sudo docker compose cp tiktok你的文件.txt app:/data/media/
 
 ```bash
 sudo docker compose cp tiktok你的文件.txt app:/data/verify/
+```
+
+**YouTube Shorts**：和 Google 登录在同一个后台。
+
+1. 在 https://console.cloud.google.com/apis/library/youtube.googleapis.com 点 Enable。
+2. 在 Google Auth Platform 的 Data Access 里加上表格里的权限。
+3. 在 Client 的 Authorized redirect URIs 里加上表格里的回调地址。
+4. 把 Client ID 和 Client secret 填进 `.env` 的 `YOUTUBE_CLIENT_ID` 和 `YOUTUBE_CLIENT_SECRET`。可以和 `GOOGLE_CLIENT_ID` 那一组相同。
+
+这个权限能管理频道，Google 审核通过前，卖家授权时会看到“未经验证”的提示，而且这个项目一共只能授权 100 个用户，名额不能重置。应用停在 Testing 状态时，授权 7 天就失效，要点 Publish app。每个项目默认每天能上传 100 个视频，所有卖家共用。
+
+**X**：在 https://console.x.com 建应用，打开 User authentication，选 Web App，权限选 Read and write，填回调地址，再把 OAuth 2.0 的 Client ID 和 Client Secret 填进 `.env`。
+
+X 按次收费，从你的开发者账户扣，不是卖家付。2026 年 12 月的价格：发一条 0.015 美元，正文带链接 0.20 美元，读一条 0.005 美元，读一个用户资料 0.010 美元。所以系统默认不在 X 正文放链接，数据只在发布后 7 天内每天读一次。建议先在后台设好每月花费上限。
+
+旧版本装的 `.env` 没有这几行，自己加上：
+
+```
+YOUTUBE_CLIENT_ID=
+YOUTUBE_CLIENT_SECRET=
+X_CLIENT_ID=
+X_CLIENT_SECRET=
 ```
 
 ### 开通 Google 登录（可选）
@@ -153,15 +177,18 @@ npm test
 - 发出后没收到平台回应时，不自动重发，交给卖家核对，避免重复。
 - AI 只拿到卖家认可的卖点。文案里出现没有依据的数字，会重写一次，仍有就提醒卖家。这个检查只针对数字，文字描述仍要卖家自己看。
 - TikTok 的可见范围必须每条自己选，互动和推广开关默认关闭，这是平台审核要求。所以没有“一键全部通过”。
+- YouTube 的数据不和别的平台相加，30 天内刷新或删除；断开 YouTube 或 X 会删掉从它们那里收到的留言和数据。这是平台规定。
 - 每张业务表都带店铺编号，每次读写都要核对。
 
 ## 目前的限制
 
 - TikTok 不开放留言读写，留言要去 TikTok 里回。
-- 不支持私信、广告、YouTube，没有邮件提醒，也没有在线支付。
+- YouTube 只发竖屏或方形视频（Shorts），不发图片和横屏视频。
+- X 每条最多 280 字符，放不下的句子会整句去掉，确认页会提示。
+- 不支持私信和广告，没有邮件提醒，也没有在线支付。
 - 一个店铺一个登录账号，每个平台连接一个账号。
 - 数据库是单机 SQLite，适合一台服务器。
 
 ## 代码位置
 
-`src/core.js` 业务规则，`src/worker.js` 定时任务，`src/platforms.js` 三个平台接口，`src/ai.js` 提示词和 AI 接口，`src/aikey.js` 卖家的 AI 密钥，`src/google.js` Google 登录，`src/server.js` 接口，`public/app.js` 界面。
+`src/core.js` 业务规则，`src/worker.js` 定时任务，`src/platforms.js` 各平台接口，`src/xtext.js` X 的字数计算，`src/ai.js` 提示词和 AI 接口，`src/aikey.js` 卖家的 AI 密钥，`src/google.js` Google 登录，`src/server.js` 接口，`public/app.js` 界面。

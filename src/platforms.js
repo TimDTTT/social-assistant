@@ -1,10 +1,11 @@
-// 三个平台的官方接口。每次 advance() 推进一步，返回 {wait:秒} 或 {done:true,...}
+// 各平台的官方接口。每次 advance() 推进一步，返回 {wait:秒} 或 {done:true,...}
 // 真正“发出去”的那次请求前必须先调用 commit()，这样中途断线时不会重复发布。
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import cfg from './config.js';
 import { mediaPath, mediaUrl } from './media.js';
 
-/** kind: auth 授权失效 | retry 稍后重试 | fatal 不会自己好 | net 没收到回应 */
+/** kind: auth 授权失效 | retry 稍后重试 | fatal 不会自己好 | net 没收到回应 | unsure 可能已发出，只能人工核对 */
 export class PlatformError extends Error { constructor(kind, msg, detail = '') { super(msg); this.kind = kind; this.detail = detail; } }
 
 const graph = `https://graph.facebook.com/${cfg.graphVersion}`, ig = `https://graph.instagram.com/${cfg.graphVersion}`, tt = 'https://open.tiktokapis.com/v2';
@@ -17,23 +18,31 @@ const TTMSG = {
   privacy_level_option_mismatch: '你选的可见范围在这个 TikTok 账号上不可用，请重新选择',
   picture_size_check_failed: 'TikTok 不接受这张图片的尺寸', file_format_check_failed: 'TikTok 不接受这个文件格式', duration_check_failed: '视频长度超出 TikTok 对这个账号的限制',
 };
-async function call(url, { method = 'GET', q, form, json, headers = {}, body, raw } = {}) {
+// YouTube 的 reason 和 X 的状态码
+const MSG = {
+  quotaExceeded: '今天 YouTube 的上传名额用完了，明天再点“重新发送”', uploadLimitExceeded: '这个 YouTube 频道今天上传太多了，明天再点“重新发送”',
+  youtubeSignupRequired: '这个 Google 账号还没有 YouTube 频道，请先创建', insufficientPermissions: '账号没有给够权限，请重新连接并勾选全部权限', invalidTitle: 'YouTube 不接受这个标题，请修改',
+  402: 'X 接口的余额用完了，请联系管理员充值',
+};
+async function call(url, { full, method = 'GET', q, form, json, headers = {}, body, raw } = {}) {
   const u = new URL(url); for (const [k, v] of Object.entries(q || {})) if (v != null) u.searchParams.set(k, v);
   if (form) { body = new URLSearchParams(Object.entries(form).filter(([, v]) => v != null && v !== '')); method = 'POST'; }
   if (json) { body = JSON.stringify(json); method = 'POST'; headers = { ...headers, 'content-type': 'application/json; charset=UTF-8' }; }
   let r, text;
-  try { r = await fetch(u, { method, headers, body, signal: AbortSignal.timeout(raw ? 10 * 6e4 : 6e4) }); text = await r.text(); } catch { throw new PlatformError('net', '连不上平台服务器'); }
+  try { r = await fetch(u, { method, headers, body, redirect: full ? 'manual' : 'follow', signal: AbortSignal.timeout(raw ? 10 * 6e4 : 6e4) }); text = await r.text(); } catch { throw new PlatformError('net', '连不上平台服务器'); }
   // TikTok 作品 ID 超过 JS 安全整数，先转成字符串
   text = text.replace(/("publicaly_available_post_id"\s*:\s*)\[([^\]]*)\]/, (_, k, v) => k + '[' + v.split(',').map(x => x.trim() && (/^"/.test(x.trim()) ? x : `"${x.trim()}"`)).filter(Boolean).join(',') + ']');
   let d; try { d = text ? JSON.parse(text) : {}; } catch { d = {}; }
-  const er = d.error;
+  if (full && (r.ok || [308, 404, 410].includes(r.status))) return { status: r.status, headers: r.headers, d };
+  const er = d.error, why = er?.errors?.[0]?.reason;
   if (r.ok && (!er || er.code === 'ok')) return d;
-  const code = typeof er === 'object' ? er?.code : er, msg = (er?.message || d.error_description || d.error_message || '').slice(0, 300), detail = `${r.status} ${code ?? ''} ${er?.error_subcode ?? ''} ${msg}`;
+  const code = typeof er === 'object' ? er?.code : er, msg = (er?.message || d.error_description || d.error_message || d.detail || d.errors?.[0]?.message || '').slice(0, 300), detail = `${r.status} ${code ?? ''} ${er?.error_subcode ?? why ?? ''} ${msg}`;
   if (r.status >= 500 || er?.is_transient || code === 1 || code === 2) throw new PlatformError('net', '平台服务器暂时出错', detail);
   if (r.status === 401 || code === 190 || code === 102 || code === 'access_token_invalid' || code === 'invalid_grant') throw new PlatformError('auth', '账号授权已失效，请重新连接', detail);
-  if (r.status === 429 || [4, 17, 32, 613].includes(code) || code === 'rate_limit_exceeded') throw new PlatformError('retry', '平台限制了发布频率，稍后自动重试', detail);
+  if (r.status === 429 || [4, 17, 32, 613].includes(code) || code === 'rate_limit_exceeded' || /^(user)?rateLimitExceeded$/i.test(why)) throw new PlatformError('retry', '平台限制了发布频率，稍后自动重试', detail);
   if ([10, 200, 'scope_not_authorized'].includes(code)) throw new PlatformError('fatal', '账号没有给够权限，请重新连接并勾选全部权限', detail);
-  throw new PlatformError('fatal', TTMSG[code] || (er?.error_user_msg || msg ? `平台拒绝了：${er?.error_user_msg || msg}` : '平台拒绝了这次请求'), detail);
+  if (/duplicate content/i.test(msg)) throw new PlatformError('fatal', 'X 不允许发和之前一样的内容，请改几个字', detail);
+  throw new PlatformError('fatal', TTMSG[code] || MSG[why] || MSG[r.status] || (er?.error_user_msg || msg ? `平台拒绝了：${er?.error_user_msg || msg}` : '平台拒绝了这次请求'), detail);
 }
 const redirect = p => `${cfg.appUrl}/auth/${p}/callback`, exp = s => s ? Date.now() + s * 1000 : null;
 const bearer = t => ({ authorization: `Bearer ${t}` });
@@ -166,8 +175,121 @@ const tiktok = {
   },
 };
 
-let set = { facebook, instagram, tiktok };
+/* ---------- YouTube Shorts：竖屏或方形、3 分钟以内的视频会自动归为 Shorts ---------- */
+const yt = 'https://www.googleapis.com/youtube/v3', gtoken = body => call('https://oauth2.googleapis.com/token', { form: { client_id: cfg.youtube.id, client_secret: cfg.youtube.secret, ...body } });
+const YTSCOPE = 'https://www.googleapis.com/auth/youtube.force-ssl';
+const YTFAIL = { duplicate: '和频道里已有的视频重复', length: '视频太长', copyright: '版权问题', claim: '版权问题', inappropriate: '内容不符合规定', termsOfUse: '不符合服务条款', uploaderAccountSuspended: '频道已被停用' };
+const youtube = {
+  authUrl: state => 'https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({ client_id: cfg.youtube.id, redirect_uri: redirect('youtube'), state, response_type: 'code', scope: YTSCOPE, access_type: 'offline', prompt: 'consent select_account' }),
+  async exchange(code) {
+    const t = await gtoken({ grant_type: 'authorization_code', code, redirect_uri: redirect('youtube') });
+    if (!String(t.scope).split(' ').includes(YTSCOPE)) throw new PlatformError('fatal', MSG.insufficientPermissions);
+    const c = (await call(`${yt}/channels`, { q: { part: 'snippet', mine: 'true' }, headers: bearer(t.access_token) })).items?.[0];
+    return c ? [{ ext_id: c.id, name: c.snippet.title, token: t.access_token, refresh: t.refresh_token, expires: exp(t.expires_in) }] : [];
+  },
+  refreshAhead: 10 * 6e4,
+  async refresh({ refresh }) { const t = await gtoken({ grant_type: 'refresh_token', refresh_token: refresh }); return { token: t.access_token, refresh: t.refresh_token, expires: exp(t.expires_in) }; },
+  revoke: ({ token, refresh }) => call('https://oauth2.googleapis.com/revoke', { form: { token: refresh || token } }),
+  async advance({ caption, media, options: o, ref, save, commit, token }) {
+    const h = bearer(token), file = mediaPath(media[0].file);
+    if (!ref.id) {
+      const size = fs.statSync(file).size; let from = 0;
+      if (!ref.up) {
+        const r = await call('https://www.googleapis.com/upload/youtube/v3/videos', { full: 1, q: { uploadType: 'resumable', part: 'snippet,status,paidProductPlacementDetails' }, headers: { ...h, 'x-upload-content-length': String(size), 'x-upload-content-type': 'video/mp4' },
+          json: { snippet: { title: o.title, description: caption, categoryId: '22' }, status: { privacyStatus: o.privacy, selfDeclaredMadeForKids: !!o.kids, containsSyntheticMedia: !!o.ai }, paidProductPlacementDetails: { hasPaidProductPlacement: !!o.paid } } });
+        if (!r.headers.get('location')) throw new PlatformError('retry', 'YouTube 没有给出上传地址，稍后自动重试', String(r.status));
+        save({ up: r.headers.get('location') });
+      } else {
+        // 上次传到一半：先问传到哪了，接着传，不会重复发布
+        const r = await call(ref.up, { full: 1, method: 'PUT', headers: { ...h, 'content-range': `bytes */${size}` }, body: '' });
+        if (r.d.id) save({ id: r.d.id });
+        else if (r.status !== 308) { if (ref.sent) throw new PlatformError('unsure', '上传中断'); save({ up: null }); return { wait: 5 }; }
+        else from = Number(/-(\d+)$/.exec(r.headers.get('range') || '')?.[1] ?? -1) + 1;
+      }
+      if (!ref.id) {
+        save({ sent: 1 }); commit();
+        const r = await call(ref.up, { full: 1, method: 'PUT', raw: true, headers: { ...h, 'content-type': 'video/mp4', 'content-range': `bytes ${from}-${size - 1}/${size}` }, body: (await fs.openAsBlob(file)).slice(from) });
+        if (!r.d.id) return { wait: 30 };
+        save({ id: r.d.id });
+      }
+      return { wait: 60 };
+    }
+    const s = (await call(`${yt}/videos`, { q: { part: 'status', id: ref.id }, headers: h })).items?.[0]?.status;
+    if (['failed', 'rejected', 'deleted'].includes(s?.uploadStatus)) throw new PlatformError('fatal', `YouTube 没有接受这个视频（${YTFAIL[s.rejectionReason] || YTFAIL[s.failureReason] || '处理失败'}）`);
+    return s?.uploadStatus === 'processed' ? { done: true, id: ref.id, url: `https://www.youtube.com/shorts/${ref.id}` } : { wait: 60 };
+  },
+  async comments({ id, token, ext }) {
+    let r; try { r = await call(`${yt}/commentThreads`, { q: { part: 'snippet', videoId: id, textFormat: 'plainText', order: 'time', maxResults: 50 }, headers: bearer(token) }); } catch (e) { if (/commentsDisabled/.test(e.detail)) return []; throw e; }
+    return (r.items || []).map(t => t.snippet.topLevelComment).filter(c => c.snippet.authorChannelId?.value !== ext && c.snippet.textDisplay).map(c => ({ id: c.id, author: c.snippet.authorDisplayName || 'YouTube 用户', text: c.snippet.textDisplay, at: Date.parse(c.snippet.publishedAt) }));
+  },
+  reply: ({ id, text, token }) => call(`${yt}/comments`, { q: { part: 'snippet' }, headers: bearer(token), json: { snippet: { parentId: id, textOriginal: text } } }),
+  async metrics({ id, token }) {
+    const s = (await call(`${yt}/videos`, { q: { part: 'statistics', id }, headers: bearer(token) })).items?.[0]?.statistics;
+    return s ? { views: s.viewCount == null ? null : +s.viewCount, likes: +(s.likeCount || 0), comments: +(s.commentCount || 0), shares: 0 } : null;
+  },
+};
+
+/* ---------- X ---------- */
+const xa = 'https://api.x.com/2', xbasic = () => ({ authorization: 'Basic ' + Buffer.from(`${encodeURIComponent(cfg.x.id)}:${encodeURIComponent(cfg.x.secret)}`).toString('base64') }), xtoken = body => call(`${xa}/oauth2/token`, { form: { client_id: cfg.x.id, ...body }, headers: xbasic() });
+// PKCE 校验码由 state 推出来，不用另外存；没有服务器密钥的人算不出来
+const verifier = state => crypto.createHmac('sha256', cfg.secret).update('x-pkce:' + state).digest('base64url');
+const x = {
+  authUrl: state => 'https://x.com/i/oauth2/authorize?' + new URLSearchParams({ response_type: 'code', client_id: cfg.x.id, redirect_uri: redirect('x'), scope: 'tweet.read tweet.write users.read media offline.access', state, code_challenge: crypto.createHash('sha256').update(verifier(state)).digest('base64url'), code_challenge_method: 'S256' }),
+  async exchange(code, state) {
+    const t = await xtoken({ grant_type: 'authorization_code', code, redirect_uri: redirect('x'), code_verifier: verifier(state) }), me = (await call(`${xa}/users/me`, { headers: bearer(t.access_token) })).data;
+    return [{ ext_id: me.id, name: '@' + me.username, token: t.access_token, refresh: t.refresh_token, expires: exp(t.expires_in) }];
+  },
+  refreshAhead: 10 * 6e4,
+  async refresh({ refresh }) {
+    try { const t = await xtoken({ grant_type: 'refresh_token', refresh_token: refresh }); return { token: t.access_token, refresh: t.refresh_token, expires: exp(t.expires_in) }; }
+    catch (e) { if (e.kind === 'fatal' && /invalid_(request|grant)/.test(e.detail)) e.kind = 'auth'; throw e; }
+  },
+  revoke: ({ token, refresh }) => call(`${xa}/oauth2/revoke`, { form: { client_id: cfg.x.id, token: refresh || token }, headers: xbasic() }),
+  async advance({ caption, media, options: o, ref, save, commit, token }) {
+    const h = bearer(token);
+    if (media[0].kind === 'video') {
+      const file = mediaPath(media[0].file), size = fs.statSync(file).size, part = 4 * 2 ** 20;
+      if (!ref.vid) save({ vid: (await call(`${xa}/media/upload/initialize`, { headers: h, json: { media_type: 'video/mp4', total_bytes: size, media_category: 'tweet_video' } })).data.id, seg: 0 });
+      if (!ref.fin) {
+        const blob = await fs.openAsBlob(file);
+        for (let i = ref.seg; i * part < size; i++) { const b = new FormData(); b.append('segment_index', String(i)); b.append('media', blob.slice(i * part, (i + 1) * part), 'v.mp4'); await call(`${xa}/media/upload/${ref.vid}/append`, { method: 'POST', raw: true, headers: h, body: b }); save({ seg: i + 1 }); }
+        const p = (await call(`${xa}/media/upload/${ref.vid}/finalize`, { method: 'POST', headers: h })).data.processing_info; save({ fin: 1 });
+        if (p && p.state !== 'succeeded') return { wait: p.check_after_secs || 10 };
+      } else {
+        const p = (await call(`${xa}/media/upload`, { q: { command: 'STATUS', media_id: ref.vid }, headers: h })).data.processing_info;
+        if (p?.state === 'failed') throw new PlatformError('fatal', 'X 处理视频失败，请换一个视频');
+        if (p && p.state !== 'succeeded') return { wait: p.check_after_secs || 10 };
+      }
+    } else {
+      const ids = ref.ids || [];
+      for (const m of media.slice(ids.length)) { const b = new FormData(); b.append('media_category', 'tweet_image'); b.append('media', await fs.openAsBlob(mediaPath(m.file), { type: 'image/jpeg' }), 'p.jpg'); ids.push((await call(`${xa}/media/upload`, { method: 'POST', raw: true, headers: h, body: b })).data.id); save({ ids }); }
+    }
+    commit();
+    const id = (await call(`${xa}/tweets`, { headers: h, json: { text: caption, media: { media_ids: ref.vid ? [ref.vid] : ref.ids }, ...(o.ai ? { made_with_ai: true } : {}), ...(o.paid ? { paid_partnership: true } : {}) } })).data.id;
+    return { done: true, id, url: `https://x.com/i/status/${id}` };
+  },
+  /** X 按读到的条数收费，所以每个账号只问“上次之后的新回复”，不逐条内容去问 */
+  async mentions({ token, ext, since, from }) {
+    const out = []; let page, newest = since;
+    for (let i = 0; i < 5; i++) {
+      const r = await call(`${xa}/users/${ext}/mentions`, { q: { max_results: 100, pagination_token: page, ...(since ? { since_id: since } : { start_time: new Date(from).toISOString().slice(0, 19) + 'Z' }), 'tweet.fields': 'conversation_id,created_at,author_id,in_reply_to_user_id', expansions: 'author_id', 'user.fields': 'username' }, headers: bearer(token) });
+      const who = Object.fromEntries((r.includes?.users || []).map(u => [u.id, u.username])); if (!i && r.meta?.newest_id) newest = r.meta.newest_id;
+      for (const t of r.data || []) if (t.in_reply_to_user_id === ext && t.author_id !== ext) out.push({ id: t.id, post: t.conversation_id, author: who[t.author_id] ? '@' + who[t.author_id] : 'X 用户', text: t.text.replace(/^(@\w+\s+)+/, ''), at: Date.parse(t.created_at) });
+      if (!(page = r.meta?.next_token)) break;
+    }
+    return { list: out, newest };
+  },
+  reply: ({ id, text, token }) => call(`${xa}/tweets`, { headers: bearer(token), json: { text, reply: { in_reply_to_tweet_id: id } } }),
+  async metrics({ id, token }) {
+    const m = (await call(`${xa}/tweets`, { q: { ids: id, 'tweet.fields': 'public_metrics' }, headers: bearer(token) })).data?.[0]?.public_metrics;
+    return m ? { views: m.view_count ?? m.impression_count ?? null, likes: m.like_count ?? 0, comments: m.reply_count ?? 0, shares: (m.retweet_count ?? 0) + (m.quote_count ?? 0) } : null;
+  },
+};
+
+let set = { facebook, instagram, tiktok, youtube, x };
 if (cfg.demo) set = (await import('./demo.js')).platforms;
 export const platforms = set;
-export const NAMES = { facebook: 'Facebook', instagram: 'Instagram', tiktok: 'TikTok' };
+export const NAMES = { facebook: 'Facebook', instagram: 'Instagram', tiktok: 'TikTok', youtube: 'YouTube Shorts', x: 'X' };
+/** 已经交给平台、再问一次就能知道结果的状态，中断后可以放心继续 */
+export const traceable = (p, ref) => p === 'tiktok' ? !!ref.pub : p === 'youtube' && !!ref.up;
 export const configured = p => cfg.demo || !!(cfg[p].id && cfg[p].secret);

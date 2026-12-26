@@ -38,9 +38,9 @@ test('没确认的内容绝不发布；没连账号不能确认', async () => {
   assert.match((await a(`/api/posts/${st.posts[0].id}/approve`, { rev: 1, platforms: ['facebook'] })).d.error, /还没连接/);
 });
 const connect = async (c, p) => { const r = await c('/auth/' + p); return c(r.h.location); };
-test('连接三个平台，授权状态只能用一次且绑定本人', async () => {
+test('连接全部平台，授权状态只能用一次且绑定本人', async () => {
   const go = (await a('/auth/instagram')).h.location; assert.match((await b(go)).h.location, /fail/); assert.match((await a(go)).h.location, /fail/);
-  await connect(a, 'instagram'); await connect(a, 'tiktok'); assert.equal((await connect(a, 'facebook')).h.location, '/#pick');
+  for (const p of ['instagram', 'tiktok', 'youtube', 'x']) await connect(a, p); assert.equal((await connect(a, 'facebook')).h.location, '/#pick');
   await a('/api/pages/pg1', {}); st = (await a('/api/state')).d; assert.ok(st.platforms.every(p => p.status === 'ok'));
   assert.ok(!one('SELECT token FROM accounts LIMIT 1').token.includes('demo'));
 });
@@ -82,6 +82,23 @@ test('留言翻译、回复一次、别人不能回；点击统计去掉机器�
   assert.equal((await b(`/api/inbox/${c[0].id}/reply`, { text: 'hi' })).code, 404); assert.equal((await a(`/api/inbox/${c[0].id}/reply`, { text: 'hi' })).code, 200); assert.match((await a(`/api/inbox/${c[0].id}/reply`, { text: 'hi' })).d.error, /处理过/);
   const code = one("SELECT code FROM links WHERE source='facebook'").code; for (const ua of ['facebookexternalhit/1.1', 'Mozilla/5.0 (iPhone)']) assert.equal((await app.inject({ url: '/r/' + code, headers: { 'user-agent': ua } })).headers.location, 'https://shop.example.com/lamp');
   await w.pullMetrics(); const r = (await a('/api/results')).d; assert.equal(r.now.clicks, 1); assert.equal(r.verdict, null);
+});
+test('YouTube 只收竖屏视频；X 放不下的整句去掉；YouTube 数据单独列出，断开就删', async () => {
+  st = (await a('/api/state')).d; const x = st.posts.filter(p => p.status === 'draft').at(-1), pid = st.products[0].id, go = (b) => a(`/api/posts/${x.id}/approve`, { rev: rev(), platforms: ['youtube', 'x'], ...b }), rev = () => one('SELECT rev FROM posts WHERE id=?', x.id).rev, yt = { title: 'My <b>lamp', text: 'Desc', privacy: 'public', kids: false };
+  assert.match((await go({ youtube: yt })).d.error, /竖屏/);
+  const vid = (w, h) => Number(run("INSERT INTO media(shop_id,product_id,kind,file,thumb,width,height,duration,created) VALUES((SELECT shop_id FROM products WHERE id=?),?,'video','v.mp4','v.jpg',?,?,9,1)", pid, pid, w, h).lastInsertRowid);
+  await a(`/api/posts/${x.id}/media`, { ids: [vid(1920, 1080)] }); assert.match((await go({ youtube: yt })).d.error, /竖屏/);
+  await a(`/api/posts/${x.id}/media`, { ids: [vid(1080, 1920)] }); assert.match((await go({ youtube: { ...yt, title: ' ' } })).d.error, /标题/); assert.match((await go({ youtube: { ...yt, privacy: '' } })).d.error, /谁能看到/);
+  run('UPDATE posts SET lines=? WHERE id=?', JSON.stringify([{ text: 'a'.repeat(300), zh: '长' }]), x.id); assert.match((await go({ youtube: yt })).d.error, /X 来说太长/);
+  run('UPDATE posts SET lines=? WHERE id=?', JSON.stringify([{ text: 'a'.repeat(200), zh: '一' }, { text: 'b'.repeat(200), zh: '二' }]), x.id); assert.equal((await a('/api/state')).d.posts.find(p => p.id === x.id).xCut, 1);
+  assert.equal((await go({ youtube: yt, disclose: { ai: true } })).code, 200); const t = Object.fromEntries(all('SELECT * FROM targets WHERE post_id=?', x.id).map(t => [t.platform, t]));
+  assert.doesNotMatch(t.x.caption, /bb|http/); assert.deepEqual(JSON.parse(t.youtube.options), { title: 'My blamp', privacy: 'public', kids: false, ai: true, paid: false }); assert.equal(t.youtube.caption, 'Desc'); assert.equal(JSON.parse(t.x.options).ai, true);
+  run('UPDATE targets SET next_at=0 WHERE post_id=?', x.id); await w.publishDue(); await w.pullComments(); await w.pullComments(); await w.pullMetrics();
+  const mine = () => all('SELECT t.platform FROM inbox i JOIN targets t ON t.id=i.target_id WHERE t.post_id=? ORDER BY 1', x.id).map(r => r.platform); assert.deepEqual(mine(), ['x', 'youtube']);
+  const box = one("SELECT i.id FROM inbox i JOIN targets t ON t.id=i.target_id WHERE t.platform='x'").id; assert.match((await a(`/api/inbox/${box}/reply`, { text: '长'.repeat(141) })).d.error, /280/); assert.equal((await a(`/api/inbox/${box}/reply`, { text: '长'.repeat(140) })).code, 200);
+  const res = (await a('/api/results')).d, top = res.top.find(r => r.id === x.id), tx = one("SELECT * FROM targets WHERE post_id=? AND platform='x'", x.id); assert.equal(res.youtube.length, 1); assert.equal(top.engagement, tx.likes + tx.comments + tx.shares);
+  await a('/api/accounts/youtube/disconnect', {}); assert.deepEqual(mine(), ['x']); assert.equal((await a('/api/results')).d.youtube.length, 0);
+  run("UPDATE targets SET metrics_at=? WHERE post_id=?", Date.now() - 40 * 864e5, x.id); w.dropStale(); assert.ok(one("SELECT views v FROM targets WHERE post_id=? AND platform='x'", x.id).v != null);
 });
 test('删除店铺后全部数据和文件都没了', async () => {
   const f = one('SELECT file FROM media').file; assert.match((await a('/api/delete-shop', { password: 'wrong' })).d.error, /密码/); await a('/api/delete-shop', { password: 'password1' });

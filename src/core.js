@@ -7,6 +7,7 @@ import { addImage, addVideo, dropFiles, mediaPath } from './media.js';
 import { NAMES, platforms } from './platforms.js';
 import { readPage, safeFetch, checkUrl } from './safefetch.js';
 import { DAY, HOUR, MARKETS, MIN, UserError, j, rid, seal, slots, strayNumbers, unseal } from './util.js';
+import { X_MAX, fitX, xLength } from './xtext.js';
 
 export const shopOf = id => one('SELECT * FROM shops WHERE id=?', id);
 const own = (table, shopId, id) => { const r = one(`SELECT * FROM ${table} WHERE id=? AND shop_id=?`, id, shopId); if (!r) throw new UserError('找不到这条内容，请刷新页面', 404); return r; };
@@ -70,7 +71,7 @@ const asBrief = p => ({ id: p.id, name: p.name, name_local: p.name_local, price:
 
 /* ---------- 一周内容 ---------- */
 export const usable = shopId => all("SELECT * FROM products p WHERE shop_id=? AND status='ready' AND EXISTS(SELECT 1 FROM media WHERE product_id=p.id) AND EXISTS(SELECT 1 FROM facts WHERE product_id=p.id AND status='ok')", shopId);
-const pastResults = shopId => all("SELECT p.topic, p.title, sum(t.views) views, sum(t.likes+t.comments+t.shares) engagement FROM posts p JOIN targets t ON t.post_id=p.id WHERE p.shop_id=? AND t.status='published' AND t.published_at>? GROUP BY p.id ORDER BY engagement DESC LIMIT 20", shopId, Date.now() - 60 * DAY);
+const pastResults = shopId => all("SELECT p.topic, p.title, sum(t.views) views, sum(t.likes+t.comments+t.shares) engagement FROM posts p JOIN targets t ON t.post_id=p.id WHERE p.shop_id=? AND t.status='published' AND t.platform<>'youtube' AND t.published_at>? GROUP BY p.id ORDER BY engagement DESC LIMIT 20", shopId, Date.now() - 60 * DAY);
 
 async function write(shop, products, count) {
   const media = products.flatMap(p => all('SELECT * FROM media WHERE product_id=? ORDER BY id DESC LIMIT 6', p.id)).slice(0, 24);
@@ -137,10 +138,16 @@ export function setTime(shopId, id, at) {
 /* ---------- 文案：每个平台的最终版本 ---------- */
 const BIO = { DE: 'Link in der Bio.', FR: 'Lien en bio.', ES: 'Enlace en la bio.', IT: 'Link in bio.', JP: 'リンクはプロフィールから。' };
 export function caption(shop, post, platform, link) {
-  const body = j(post.lines).map(l => l.text).join('\n'), tags = j(post.tags).map(t => '#' + t);
-  const tail = platform === 'facebook' ? [link, tags.slice(0, 2).join(' ')] : [shop.bio_ready ? BIO[shop.market] || 'Link in bio.' : '', tags.join(' ')];
+  const lines = j(post.lines).map(l => l.text), body = lines.join('\n'), tags = j(post.tags).map(t => '#' + t), bio = shop.bio_ready ? BIO[shop.market] || 'Link in bio.' : '';
+  if (platform === 'x') return fitX(lines, [{ text: cfg.x.links ? link : '', must: !!(cfg.x.links && link) }, { text: cfg.x.links && link ? '' : bio }, { text: tags.slice(0, 2).join(' ') }]).text;
+  if (platform === 'youtube') return [body, bio, tags.join(' ')].filter(Boolean).join('\n\n').replace(/[<>]/g, '').slice(0, 1600);
+  const tail = platform === 'facebook' ? [link, tags.slice(0, 2).join(' ')] : [bio, tags.join(' ')];
   return [body, ...tail].filter(Boolean).join('\n\n').slice(0, 2200);
 }
+/** 280 字放不下时，后面有几句不会出现在 X 上 */
+export const xCut = (post, link) => fitX(j(post.lines).map(l => l.text), cfg.x.links && link ? [{ text: 'https://x.co', must: true }] : []).cut;
+/** 竖屏或方形视频才会成为 Shorts */
+export const isShort = ms => ms[0]?.kind === 'video' && ms[0].width <= ms[0].height;
 export const trackUrl = code => `${cfg.appUrl}/r/${code}`;
 const linkFor = (shopId, productId, postId, source) => {
   const f = one('SELECT code FROM links WHERE product_id=? AND post_id IS ? AND source=?', productId, postId, source);
@@ -150,7 +157,7 @@ export { linkFor };
 
 /* ---------- 确认：只有这里会产生待发布任务 ---------- */
 const PRIV = ['PUBLIC_TO_EVERYONE', 'MUTUAL_FOLLOW_FRIENDS', 'FOLLOWER_OF_CREATOR', 'SELF_ONLY'];
-export async function approve(shopId, id, { rev, platforms: want, tiktok: t = {} }) {
+export async function approve(shopId, id, { rev, platforms: want, tiktok: t = {}, youtube: y = {}, disclose: d = {} }) {
   const p = draft(shopId, id), shop = shopOf(shopId), prod = own('products', shopId, p.product_id);
   if (p.rev !== rev) throw new UserError('这条内容刚刚变了，请看过最新版本再确认');
   if (!want.length) throw new UserError('至少选一个平台');
@@ -164,12 +171,22 @@ export async function approve(shopId, id, { rev, platforms: want, tiktok: t = {}
     if (!c.privacy.includes(t.privacy)) throw new UserError('这个可见范围在你的 TikTok 账号上不可用，请重新选择');
     opt = { privacy: t.privacy, comment: !!t.comment, duet: !!t.duet, stitch: !!t.stitch, organic: !!(t.disclose && t.organic), branded: !!(t.disclose && t.branded) };
   }
+  const say = { ai: !!d.ai, paid: !!d.paid }, opts = { tiktok: opt, x: say };
+  if (want.includes('youtube')) {
+    if (!isShort(j(p.media).map(i => own('media', shopId, i)))) throw new UserError('YouTube Shorts 只能发竖屏或方形视频');
+    if (!['public', 'unlisted', 'private'].includes(y.privacy)) throw new UserError('请选择 YouTube 上谁能看到这条内容');
+    const title = (y.title || '').replace(/[<>]/g, '').trim(); if (!title || title.length > 100) throw new UserError('YouTube 标题要在 1 到 100 个字符之间');
+    if (y.text !== undefined && Buffer.byteLength(y.text) > 5000) throw new UserError('YouTube 说明太长了');
+    opts.youtube = { title, privacy: y.privacy, kids: !!y.kids, ...say };
+  }
+  const linkOf = pf => prod.link && (pf === 'facebook' || (pf === 'x' && cfg.x.links)) ? trackUrl(linkFor(shopId, prod.id, id, pf)) : '';
+  if (want.includes('x') && !caption(shop, p, 'x', prod.link ? `${cfg.appUrl}/r/x` : '')) throw new UserError('这条对 X 来说太长了，请先改短一点');
   tx(() => {
     let at = p.at; // 原定时间已过：顺延到下一个空档，不会立刻发出去
     if (at < Date.now() + 2 * MIN) at = slots(MARKETS[shop.market].tz, 1, all("SELECT at FROM posts WHERE shop_id=? AND status<>'gone' AND at>? AND id<>?", shopId, Date.now(), id).map(x => x.at))[0];
     if (!run("UPDATE posts SET status='approved', at=? WHERE id=? AND rev=? AND status='draft'", at, id, rev).changes) throw new UserError('这条内容刚刚变了，请刷新再试');
     run('DELETE FROM targets WHERE post_id=?', id);
-    for (const pf of new Set(want)) insert('targets', { shop_id: shopId, post_id: id, platform: pf, caption: caption(shop, p, pf, prod.link ? trackUrl(linkFor(shopId, prod.id, id, pf)) : ''), options: JSON.stringify(pf === 'tiktok' ? opt : {}), next_at: at });
+    for (const pf of new Set(want)) insert('targets', { shop_id: shopId, post_id: id, platform: pf, caption: pf === 'youtube' && y.text !== undefined ? y.text.replace(/[<>]/g, '') : caption(shop, p, pf, linkOf(pf)), options: JSON.stringify(opts[pf] || {}), next_at: at });
   });
 }
 export function reopen(shopId, id) {
@@ -185,7 +202,15 @@ export function dropPost(shopId, id) { draft(shopId, id); run('DELETE FROM posts
 export const account = (shopId, pf) => one('SELECT * FROM accounts WHERE shop_id=? AND platform=?', shopId, pf);
 export function saveAccount(shopId, platform, a) {
   const v = [a.ext_id, a.name, seal(a.token), a.refresh ? seal(a.refresh) : null, a.expires || null];
-  run("INSERT INTO accounts(shop_id,platform,ext_id,name,token,refresh,expires,created) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(shop_id,platform) DO UPDATE SET ext_id=excluded.ext_id,name=excluded.name,token=excluded.token,refresh=excluded.refresh,expires=excluded.expires,status='ok'", shopId, platform, ...v, Date.now());
+  run("INSERT INTO accounts(shop_id,platform,ext_id,name,token,refresh,expires,created) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(shop_id,platform) DO UPDATE SET ext_id=excluded.ext_id,name=excluded.name,token=excluded.token,refresh=excluded.refresh,expires=excluded.expires,status='ok',cursor=NULL,polled_at=NULL", shopId, platform, ...v, Date.now());
+}
+/** 断开：YouTube 和 X 要求同时删掉从它们那里拿到的数据 */
+export async function disconnect(shopId, pf) {
+  const a = account(shopId, pf); if (!a) return;
+  run('DELETE FROM accounts WHERE id=?', a.id);
+  if (!['youtube', 'x'].includes(pf)) return;
+  tx(() => { run('DELETE FROM inbox WHERE target_id IN(SELECT id FROM targets WHERE shop_id=? AND platform=?)', shopId, pf); run('UPDATE targets SET views=NULL,likes=NULL,comments=NULL,shares=NULL,metrics_at=NULL WHERE shop_id=? AND platform=?', shopId, pf); });
+  try { await platforms[pf].revoke?.({ token: unseal(a.token), refresh: a.refresh ? unseal(a.refresh) : null }); } catch (e) { console.warn('撤销授权未成功', pf, e.kind, e.detail || e.message); }
 }
 const refreshing = new Map();
 /** 取可用令牌；快到期时先换新，同一账号同时只换一次 */
@@ -208,6 +233,7 @@ export async function translateReply(shopId, id, zh) { const c = own('inbox', sh
 export async function sendReply(shopId, id, text) {
   const c = own('inbox', shopId, id), t = one('SELECT * FROM targets WHERE id=?', c.target_id), a = account(shopId, t.platform);
   if (!a || a.status !== 'ok' || a.ext_id !== t.account_ext) throw new UserError(`${NAMES[t.platform]} 还没连接好`);
+  if (t.platform === 'x' && xLength(text) > X_MAX) throw new UserError('X 的回复最多 280 字符，请短一点');
   if (!run("UPDATE inbox SET status='sending' WHERE id=? AND status='new'", id).changes) throw new UserError('这条已经处理过了');
   try { await platforms[t.platform].reply({ ...(await creds(a)), id: c.remote_id, text }); run("UPDATE inbox SET status='replied', reply=?, error=NULL WHERE id=?", text, id); }
   catch (e) {
@@ -224,13 +250,15 @@ export function results(shopId) {
     posts: one("SELECT count(DISTINCT post_id) n FROM targets WHERE shop_id=? AND status='published' AND published_at>=? AND published_at<?", shopId, a, b).n,
     comments: one('SELECT count(*) n FROM inbox WHERE shop_id=? AND at>=? AND at<?', shopId, a, b).n,
   });
-  const rows = all(`SELECT p.id, p.topic, p.title, p.media, sum(t.views) views, sum(coalesce(t.likes,0)+coalesce(t.comments,0)+coalesce(t.shares,0)) engagement, max(t.published_at) at, (SELECT count(*) FROM clicks c JOIN links l ON l.code=c.code WHERE l.post_id=p.id) clicks FROM posts p JOIN targets t ON t.post_id=p.id WHERE p.shop_id=? AND t.status='published' AND t.published_at>? GROUP BY p.id`, shopId, now - 30 * DAY);
+  const rows = all(`SELECT p.id, p.topic, p.title, p.media, sum(t.views) views, sum(coalesce(t.likes,0)+coalesce(t.comments,0)+coalesce(t.shares,0)) engagement, max(t.published_at) at, (SELECT count(*) FROM clicks c JOIN links l ON l.code=c.code WHERE l.post_id=p.id) clicks FROM posts p JOIN targets t ON t.post_id=p.id WHERE p.shop_id=? AND t.status='published' AND t.platform<>'youtube' AND t.published_at>? GROUP BY p.id`, shopId, now - 30 * DAY);
+  // YouTube 规定它的数据不能和别的平台相加，所以单独列出
+  const youtube = all("SELECT p.title, t.views, t.likes, t.comments FROM targets t JOIN posts p ON p.id=t.post_id WHERE t.shop_id=? AND t.platform='youtube' AND t.status='published' AND t.metrics_at IS NOT NULL AND t.published_at>? ORDER BY t.published_at DESC LIMIT 10", shopId, now - 30 * DAY);
   const ripe = rows.filter(r => r.at < now - 2 * DAY), topics = {};
   for (const r of ripe) { const t = topics[r.topic] ??= { topic: r.topic, n: 0, engagement: 0, clicks: 0 }; t.n++; t.engagement += r.engagement; t.clicks += r.clicks; }
   const list = Object.values(topics).map(t => ({ ...t, avg: t.engagement / t.n })).sort((a, b) => b.avg - a.avg), solid = list.filter(t => t.n >= 2);
   const total = ripe.reduce((a, r) => a + r.engagement, 0);
   let verdict = null;
   if (solid.length >= 2 && total >= 30 && solid[0].avg >= 1.3 * solid.at(-1).avg) verdict = { best: solid[0].topic, worst: solid.at(-1).topic, ratio: solid.at(-1).avg ? +(solid[0].avg / solid.at(-1).avg).toFixed(1) : null };
-  return { now: wk(now - 7 * DAY, now + 1), before: wk(now - 14 * DAY, now - 7 * DAY), topics: list, verdict, ripe: ripe.length, top: rows.sort((a, b) => b.engagement - a.engagement).slice(0, 10).map(r => ({ ...r, media: j(r.media) })) };
+  return { now: wk(now - 7 * DAY, now + 1), before: wk(now - 14 * DAY, now - 7 * DAY), topics: list, verdict, youtube, ripe: ripe.length, top: rows.sort((a, b) => b.engagement - a.engagement).slice(0, 10).map(r => ({ ...r, media: j(r.media) })) };
 }
 export async function deleteShop(shopId) { const f = all('SELECT * FROM media WHERE shop_id=?', shopId); run('DELETE FROM shops WHERE id=?', shopId); dropFiles(f); }

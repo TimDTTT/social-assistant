@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS usage(shop_id INTEGER NOT NULL REFERENCES shops(id) O
 if (!db.pragma('table_info(users)').some(c => c.name === 'google_sub')) db.exec('ALTER TABLE users ADD COLUMN google_sub TEXT');
 db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_google ON users(google_sub)');
 
+for (const [k, t] of [['cursor', 'TEXT'], ['polled_at', 'INTEGER']]) if (!db.pragma('table_info(accounts)').some(c => c.name === k)) db.exec(`ALTER TABLE accounts ADD COLUMN ${k} ${t}`);
+
 const cache = new Map();
 const st = sql => { let s = cache.get(sql); if (!s) cache.set(sql, s = db.prepare(sql)); return s; };
 export const one = (sql, ...a) => st(sql).get(...a);
